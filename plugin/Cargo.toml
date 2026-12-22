@@ -1,0 +1,21 @@
+[package]
+name = "uma-coach-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Hachimi-Edge V3 plugin that forwards career packets to the local uma-coach daemon"
+publish = false
+
+[lib]
+name = "uma_coach"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Never "abort": every hook relies on catch_unwind so a bug here cannot take the game down.
+panic = "unwind"

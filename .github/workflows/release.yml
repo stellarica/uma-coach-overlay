@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches both versions
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" plugin/Cargo.toml
+          grep -qx "__version__ = \"$version\"" daemon/uma_coach/__init__.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: uma_coach-dll
+          path: dist
+      - name: Package
+        run: |
+          name="uma-coach-overlay-$GITHUB_REF_NAME"
+          git archive --format=tar --prefix="$name/" HEAD \
+            README.md config.example.toml run.sh ctl.sh daemon overlay prompts | gzip -9 > "dist/$name.tar.gz"
+          cd dist && sha256sum -- * > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*

@@ -1,0 +1,23 @@
+# Copied to config.toml on first run. Backend, model, auto_trigger and active_prompt are also
+# rewritten here when you change them from the overlay.
+
+backend = "agy"          # "agy" or "claude"
+agy_model = "gemini-4-hydrogen-low"   # "" = the CLI's own default; higher tiers answer slower
+claude_model = "sonnet"  # "" = the CLI's own default
+fallback = true          # if the chosen backend fails before answering, try the other one once
+auto_trigger = true      # ask the agent on every decision screen
+debounce_ms = 500        # wait this long for follow-up packets before asking
+turn_timeout_s = 90
+
+listen_host = "127.0.0.1"
+listen_port = 4693       # packets, API and SSE all share this port
+
+active_prompt = "prompts/cm24_mr_cb_end.md"
+master_mdb = ""          # auto-detected when blank
+record_dir = ""          # set to a folder to save raw career packets for replay/debugging
+
+[triggers]
+training = true          # training home screen
+event = true             # event with a choice
+race = true              # race entered / race day
+skills = true            # after buying skills, and at the end of the career
