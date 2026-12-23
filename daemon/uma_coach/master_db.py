@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from functools import lru_cache
@@ -15,18 +16,44 @@ _STEAM = (".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Stea
 _GAMES = ("UmamusumePrettyDerby", "UmamusumePrettyDerby_Jpn")
 
 
+def steam_libraries(steam: Path) -> list[Path]:
+    """The Steam folder itself plus the libraries added on other drives."""
+    try:
+        text = (steam / "steamapps/libraryfolders.vdf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    return [steam, *(Path(p.replace("\\\\", "\\")) for p in re.findall(r'"path"\s+"([^"]+)"', text))]
+
+
+def _windows_steam() -> Path:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            return Path(winreg.QueryValueEx(key, "SteamPath")[0])
+    except OSError:
+        return Path("C:/Program Files (x86)/Steam")
+
+
+def game_folders(home: Path | None = None) -> list[Path]:
+    """Installed copies of the game in the Steam libraries."""
+    libraries = steam_libraries(_windows_steam()) if os.name == "nt" and home is None else []
+    libraries += [(home or Path.home()) / steam for steam in _STEAM]
+    found: dict[Path, Path] = {}  # by real path: ~/.steam/steam is usually a link
+    for game in _GAMES:
+        for library in libraries:
+            folder = library / "steamapps/common" / game
+            if folder.is_dir():
+                found.setdefault(folder.resolve(), folder)
+    return list(found.values())
+
+
 def find_master_mdb(override: str = "", home: Path | None = None) -> Path | None:
     if override:
         path = Path(override).expanduser()
         return path if path.is_file() else None
+    candidates = [folder / f"{folder.name}_Data/Persistent/master/master.mdb" for folder in game_folders(home)]
     home = home or Path.home()
-    candidates = [
-        home / steam / "steamapps/common" / game / f"{game}_Data/Persistent/master/master.mdb"
-        for game in _GAMES
-        for steam in _STEAM
-    ]
-    windows = Path("C:/Program Files (x86)/Steam/steamapps/common")
-    candidates += [windows / game / f"{game}_Data/Persistent/master/master.mdb" for game in _GAMES]
+    candidates += sorted((home / "AppData/LocalLow/Cygames").glob("*/master/master.mdb"))
     for steam in _STEAM:
         candidates += sorted((home / steam / "steamapps/compatdata").glob(
             "*/pfx/drive_c/users/steamuser/AppData/LocalLow/Cygames/*/master/master.mdb"))

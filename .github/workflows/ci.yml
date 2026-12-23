@@ -20,7 +20,7 @@ jobs:
       - run: pip install -r daemon/requirements.txt pytest
       - run: python -m pytest -q
         working-directory: daemon
-      - run: python -m py_compile overlay/overlay.py
+      - run: python -m py_compile overlay/overlay.py run.py packaging/bundle_runtime.py
 
   plugin:
     runs-on: ubuntu-latest
@@ -41,4 +41,49 @@ jobs:
         with:
           name: uma_coach-dll
           path: plugin/target/x86_64-pc-windows-gnu/release/uma_coach.dll
+          if-no-files-found: error
+
+  windows:
+    needs: plugin
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-python-msgpack
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-python-pytest
+            mingw-w64-ucrt-x86_64-binutils
+      - run: python -m pytest -q
+        working-directory: daemon
+      - uses: actions/download-artifact@v4
+        with:
+          name: uma_coach-dll
+          path: build
+      - run: python packaging/bundle_runtime.py "$MINGW_PREFIX" build/runtime
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path plugin/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$version" packaging\uma-coach.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install, run and uninstall it
+        shell: pwsh
+        run: packaging\test_installer.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-test-screenshot
+          path: build/screenshot.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/UmaCoachSetup.exe
           if-no-files-found: error

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -21,7 +22,8 @@ class BadRequest(ValueError):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows this option would let a second daemon share the port instead of failing.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, address: tuple[str, int], coach: Coach) -> None:
         self.coach = coach

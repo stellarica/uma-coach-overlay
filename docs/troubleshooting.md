@@ -1,5 +1,17 @@
 # Troubleshooting
 
+On Windows, read `run.cmd` for `./run.sh` and `ctl.cmd` for `./ctl.sh`.
+
+The Windows installer puts these, with `config.toml` and `prompts`, in `%LOCALAPPDATA%\Programs\UmaCoach`.
+
+**Windows: the plugin is not connected.** Close the game and open **Connect Uma Coach to the game** in the
+Start menu. It says what is missing. Hachimi-Edge must be installed and have been started once.
+
+**Windows: the overlay is not visible over the game.** Switch the game to windowed or borderless mode.
+
+**Windows: `claude is only installed as a script`.** Install the native version of Claude Code, or set
+`UMA_COACH_CLAUDE_BIN` to a `claude.exe`. The same applies to `agy` with `UMA_COACH_AGY_BIN`.
+
 **Nothing updates by itself.** Check that **Auto** is on in the recommendations window, and that the
 screen's trigger is on in `config.toml`.
 

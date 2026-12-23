@@ -1,7 +1,7 @@
 # Configuration
 
-Settings are in `config.toml`, copied from `config.example.toml` on first run. Restart `./run.sh` after
-editing it by hand. Changes made in the overlay apply at once and are written back to the file.
+Settings are in `config.toml`, copied from `config.example.toml` on first run. Restart `./run.sh`
+(`run.cmd` on Windows) after editing it by hand. Changes made in the overlay apply at once and are written back to the file.
 A setting missing from your file uses the default below.
 
 | Setting | Default | Meaning |
@@ -21,16 +21,19 @@ A setting missing from your file uses the default below.
 
 `[triggers]` turns each kind of screen on or off for Auto: `training`, `event`, `race`, `skills`.
 
+In Windows paths, use forward slashes or single quotes: `master_mdb = 'D:\Games\master.mdb'`.
+
 To use fewer agent calls, set `plan_every_turns = 0`, turn off some triggers, or turn Auto off and
 use the refresh hotkey.
 
 ## Commands
 
-`./ctl.sh` controls a running daemon:
+`./ctl.sh` (`ctl.cmd` on Windows) controls a running daemon:
 
 | Command | Does |
 |---|---|
 | `toggle [recommendations\|feed\|plan\|all]` | Shows or hides windows |
+| `quit` | Closes the windows and stops the daemon |
 | `refresh` | Asks again about the current screen |
 | `plan` | Rewrites the Goal Plan |
 | `ask "question"` | Asks a follow-up question |

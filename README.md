@@ -19,8 +19,31 @@ against the game's terms of service, so use it at your own risk.
 
 ## Install
 
-Needs Linux with Sway (other layer-shell compositors should work but are untested), Python 3.11+,
-Hachimi-Edge, and a logged-in `agy` or `claude` CLI.
+### Windows
+
+You need [Hachimi-Edge](https://github.com/kairusds/Hachimi-Edge) in the game, and
+[Claude Code](https://code.claude.com/docs/en/setup) or `agy`, signed in.
+
+1. Download **[UmaCoachSetup.exe](https://github.com/stellarica/uma-coach-overlay/releases/latest/download/UmaCoachSetup.exe)**
+   and run it with the game closed. Everything else is included, and it needs no administrator rights.
+2. Start **Uma Coach** from the desktop, then start the game.
+
+The installer finds the game, adds the plugin and registers it with Hachimi-Edge. If something is missing
+it says what to do. Afterwards, open **Connect Uma Coach to the game** in the Start menu to try again.
+
+- Windows may show "Windows protected your PC", because the installer is not signed. Choose **More info**,
+  then **Run anyway**. `SHA256SUMS` in the release lets you check the download.
+- Run the game windowed or borderless. Nothing can be drawn over exclusive fullscreen.
+- To quit, close the minimised Uma Coach window in the taskbar, or use **Quit Uma Coach** in the Start menu.
+- To update, run the newer installer. Your settings, goals and edited prompts are kept; the current
+  original prompts are in `prompts\defaults`.
+- `claude` must be the native Windows version (`claude.exe`), not the npm one, whose `.cmd` wrapper
+  cannot pass on the system prompt.
+
+### Linux
+
+Needs Sway (other layer-shell compositors should work but are untested), Python 3.11+, Hachimi-Edge, and
+a logged-in `agy` or `claude` CLI.
 
 ```sh
 sudo pacman -S python-msgpack python-gobject gtk3 gtk-layer-shell grim   # Arch names
@@ -37,6 +60,8 @@ Then the plugin:
 3. Start the game. The Hachimi menu gets an **Uma Coach** section with connection status, window
    toggles and a re-evaluate button.
 
+If you put `uma_coach.dll` in this folder instead, `python run.py setup` does steps 1 and 2.
+
 To use another port, set it in both `config.toml` and `hachimi/uma_coach.json`
 (`{"daemon": "127.0.0.1:4693"}`). The plugin only accepts loopback addresses.
 
@@ -49,7 +74,8 @@ point it at port 4693 and skip `uma_coach.dll`.
 Drag a title bar to move a window and the corner to resize it. `▁` collapses, `✕` hides. Positions
 are remembered, and hidden windows come back the next time you start the overlay. No window takes keyboard focus unless you click the feed's text boxes.
 
-Hotkeys for `~/.config/sway/config` (adjust the path):
+`ctl.sh` (`ctl.cmd` on Windows) controls the windows from hotkeys. For `~/.config/sway/config` (adjust
+the path):
 
 ```
 set $coach ~/Git/stellarica/uma-coach-overlay/ctl.sh
@@ -58,6 +84,15 @@ bindsym $mod+F10 exec $coach toggle feed
 bindsym $mod+F11 exec $coach refresh
 bindsym $mod+F8  exec $coach toggle plan
 bindsym $mod+F12 exec $coach screenshot
+```
+
+On Windows, for example with [AutoHotkey](https://www.autohotkey.com) v2:
+
+```
+coach := EnvGet("LOCALAPPDATA") "\Programs\UmaCoach\ctl.cmd"
+^!F9::Run '"' coach '" toggle recommendations', , "Hide"
+^!F10::Run '"' coach '" toggle feed', , "Hide"
+^!F11::Run '"' coach '" refresh', , "Hide"
 ```
 
 `screenshot` captures only the game window and sends it to `claude`, for when packets are not enough.
@@ -109,7 +144,7 @@ More detail: [writing goals](docs/writing-goals.md), [configuration and commands
 
 **Why not in-game windows?** Hachimi-Edge v0.34's plugin windows are fixed at the screen centre, at
 most 320×250, and cannot be moved, resized or collapsed, so two of them would cover each other. The
-plugin is therefore only a forwarder, and the windows are a separate layer-shell app.
+plugin is therefore only a forwarder, and the windows are a separate app.
 
 **Safety.** The daemon listens on loopback and refuses requests from web pages. Request bodies can
 hold login data: they are dropped unread, and only decoded career state ever reaches a CLI.
@@ -130,7 +165,13 @@ cd daemon && python -m pytest
 cd plugin && cargo test && cargo build --release --target x86_64-pc-windows-gnu   # needs mingw-w64
 ```
 
+### Windows from source
+
+Install [MSYS2](https://www.msys2.org) in its default folder, open **MSYS2 UCRT64** and run
+`pacman -S mingw-w64-ucrt-x86_64-{python-msgpack,python-gobject,gtk3}`. Then use `run.cmd` and `ctl.cmd`.
+CI builds the installer from `packaging/`; every run keeps it as an artifact.
+
 To release, set the same version in `plugin/Cargo.toml`, `plugin/Cargo.lock` and
 `daemon/uma_coach/__init__.py`, add a `CHANGELOG.md` section for it, commit, then push a matching tag
-such as `v0.2.0`. The workflow tests, builds the DLL, and publishes a GitHub release with that section
+such as `v0.2.0`. The workflow tests, builds the DLL and the Windows installer, and publishes a GitHub release with that section
 as its notes, plus checksums.

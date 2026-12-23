@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0 - 2026-12-23
+
+### Added
+- **Windows installer.** `UmaCoachSetup.exe` includes everything, needs no administrator rights, and
+  connects the plugin to the game and Hachimi-Edge by itself. Updating keeps your settings and prompts.
+- Windows support throughout: the overlay, `screenshot`, and finding the game in any Steam library.
+  `run.cmd` and `ctl.cmd` match the Linux scripts.
+- `ctl quit` closes the coach. `run.py setup` connects the plugin to the game.
+
+### Changed
+- Starting the coach a second time shows its windows again instead of opening another set.
+- `run.sh` now calls `run.py`, which both systems share.
+
+The plugin is unchanged apart from its version number.
+
 ## 0.2.0 - 2026-12-22
 
 ### Added

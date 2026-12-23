@@ -2,7 +2,8 @@
 """Uma Coach overlay: three independent floating windows above the game.
 
 Uses gtk-layer-shell on Sway and other wlroots compositors, so the windows sit above a fullscreen
-game and never take keyboard focus by themselves. Elsewhere it falls back to keep-above windows.
+game and never take keyboard focus by themselves. Elsewhere, including Windows, it falls back to
+keep-above windows.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ MIN_W, MIN_H = 260, 120
 MAX_MESSAGES = 30
 EMPHASIS = re.compile(r"\*\*(.+?)\*\*|\*(\S[^*\n]*?)\*")  # **bold** or *italic*
 ON_SWAY = "SWAYSOCK" in os.environ
+WINDOWS = os.name == "nt"
 CSS = b"""
 window { background: transparent; }
 .panel { background: rgba(18, 20, 28, 0.88); border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); }
@@ -155,6 +157,9 @@ class Panel(Gtk.Window):
         else:
             self.set_keep_above(True)
             self.set_accept_focus(typing)
+            if WINDOWS:
+                self.set_focus_on_map(False)
+                self.set_skip_taskbar_hint(True)
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         outer.get_style_context().add_class("panel")
@@ -191,7 +196,7 @@ class Panel(Gtk.Window):
 
     def _press(self, _: Gtk.Widget, event: Gdk.EventButton, kind: str) -> bool:
         if event.button == 1:
-            if not self.layered:
+            if not (self.layered or WINDOWS):
                 if kind == "move":
                     self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
                 else:
@@ -209,7 +214,8 @@ class Panel(Gtk.Window):
         dx, dy = round(event.x_root - x), round(event.y_root - y)
         g = self.geometry
         if kind == "move":
-            if ON_SWAY:
+            if ON_SWAY or WINDOWS:
+                # Windows reports true screen coordinates.
                 # While a button is held, Sway reports positions relative to where the window was
                 # when it was pressed, so the total offset applies to the starting position.
                 g["x"], g["y"] = self._origin[0] + dx, self._origin[1] + dy
@@ -243,11 +249,14 @@ class Panel(Gtk.Window):
 
     def _place(self) -> None:
         g = self.geometry
-        monitor = Gdk.Display.get_default().get_monitor(0)
+        display = Gdk.Display.get_default()
+        # Layer-shell positions are relative to one monitor. Windows ones span all of them.
+        monitor = display.get_monitor_at_point(g["x"] + g["w"] // 2, g["y"]) if WINDOWS else display.get_monitor(0)
         if monitor:  # keep the header reachable
             area = monitor.get_geometry()
-            g["x"] = min(max(g["x"], 60 - g["w"]), area.width - 60)
-            g["y"] = min(max(g["y"], 0), area.height - 30)
+            left, top = (area.x, area.y) if WINDOWS else (0, 0)
+            g["x"] = min(max(g["x"], left + 60 - g["w"]), left + area.width - 60)
+            g["y"] = min(max(g["y"], top), top + area.height - 30)
         height = 1 if g.get("collapsed") else g["h"]
         self.set_size_request(g["w"], height if height > 1 else -1)
         self.resize(g["w"], height)
@@ -617,6 +626,8 @@ class Overlay:
             self.feed.add_message({"id": -1, "role": "system", "text": data})
         elif event == "offline":
             self.feed.set_status({"state": "offline"})
+        elif event == "ui" and data["action"] == "quit":
+            Gtk.main_quit()
         elif event == "ui":
             names = list(self.panels) if data["window"] == "all" else [data["window"]]
             show = {"show": True, "hide": False}.get(data["action"])
