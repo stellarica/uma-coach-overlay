@@ -17,6 +17,7 @@ import signal
 import sys
 import threading
 import time
+import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,7 @@ window { background: transparent; }
 .panel button { background: rgba(255,255,255,0.10); color: #e9ebf2; border: none; box-shadow: none;
                 text-shadow: none; border-radius: 6px; padding: 2px 8px; min-height: 22px; }
 .panel button:hover { background: rgba(255,255,255,0.22); }
+.panel button:disabled { color: #7d8396; background: rgba(255,255,255,0.05); }
 .panel button:checked { background: rgba(86,156,255,0.45); }
 .panel entry { background: rgba(255,255,255,0.10); color: #ffffff; border: none; border-radius: 6px; }
 .action { background: rgba(70,150,95,0.38); border-radius: 8px; padding: 8px 10px; }
@@ -90,17 +92,27 @@ class Client:
         self.on_event(event, data)
         return False
 
-    def post(self, path: str, **body: Any) -> None:
+    def post(self, path: str, then: Callable[[bool, str], None] | None = None, **body: Any) -> None:
+        """`then(ok, note)` gets the outcome on the GTK thread; without it, errors go to the feed."""
+        def report(ok: bool, note: str) -> bool:
+            then(ok, note)
+            return False
+
         def send() -> None:
             try:
                 connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
                 connection.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
                 response = connection.getresponse()
                 reply = json.loads(response.read())
-                if response.status >= 400:
+                if then:
+                    ok = response.status < 400
+                    GLib.idle_add(report, ok, reply.get("note" if ok else "error", ""))
+                elif response.status >= 400:
                     GLib.idle_add(self._deliver, "request_error", reply.get("error", "request failed"))
             except (OSError, http.client.HTTPException, json.JSONDecodeError):
                 GLib.idle_add(self._deliver, "offline", None)
+                if then:
+                    GLib.idle_add(report, False, "The coach is not running.")
 
         threading.Thread(target=send, daemon=True).start()
 
@@ -346,6 +358,11 @@ class Recommendations(Panel):
         self._local: list[str] = []
         self._advice: dict[str, Any] | None = None
         self._now: tuple[int | None, str] = (None, "")
+        self.new_goal: Callable[[], None] = lambda: None  # set by Overlay: opens the form in the feed
+
+    def _open_new_goal(self) -> None:
+        self._presets.hide()
+        self.new_goal()
 
     def _switch_backend(self) -> None:
         self.client.post("/config", backend="claude" if self.backend == "agy" else "agy")
@@ -367,6 +384,9 @@ class Recommendations(Panel):
         self._preset.set_label(f"Goal: {Path(config['active_prompt']).stem}")
         self._preset.get_child().set_ellipsize(Pango.EllipsizeMode.END)
         clear(self._presets)
+        create = button("＋ New goal from an objective…", self._open_new_goal)
+        create.show()
+        self._presets.pack_start(create, False, False, 0)
         for name in config["presets"]:
             row = button(Path(name).stem, lambda name=name: self._choose(name))
             row.show()
@@ -406,6 +426,101 @@ class Recommendations(Panel):
         self._alerts.show_all()
 
 
+class GoalForm(Gtk.Box):
+    """Objective in, goal out: uses the legacy optimizer, and walks through what it needs."""
+
+    KEY_URL = "https://uma.moe/settings"
+    KEY_STEPS = ("Optional: a free uma.moe key also searches legacies you can borrow.\n"
+                 "1. Press Get a key and sign in with Google or Discord.\n"
+                 "2. In Settings, under API Keys, create a key with any name.\n"
+                 "3. Copy it at once, it is shown only once, and paste it here.")
+
+    def __init__(self, client: Client, close: Callable[[], None]) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.client = client
+        self._has_key = self._editing_key = False
+        self.pack_start(label("What should the next career achieve?"), False, False, 0)
+        self._objective = Gtk.Entry(placeholder_text="e.g. CM24 ace: Special Week, late surger")
+        self._objective.connect("activate", lambda _: self._build())
+        self.pack_start(self._objective, False, False, 0)
+        row = Gtk.Box(spacing=4)
+        self._go = button("Build goal", self._build, "Compare your legacies and supports, then write a goal")
+        row.pack_start(self._go, False, False, 0)
+        row.pack_start(button("Close", close), False, False, 0)
+        self.pack_start(row, False, False, 0)
+        self._progress = label("", "badge")
+        self.pack_start(self._progress, False, False, 0)
+        self._roster = label("", "dim")
+        self.pack_start(self._roster, False, False, 0)
+        self._key_note = label("", "dim")
+        self.pack_start(self._key_note, False, False, 0)
+        self._key_row = Gtk.Box(spacing=4)
+        self._key_row.pack_start(button("Get a key", lambda: webbrowser.open(self.KEY_URL), self.KEY_URL), False, False, 0)
+        self._key = Gtk.Entry(placeholder_text="Paste the key", visibility=False)
+        self._key.connect("activate", lambda _: self._save_key())
+        self._key_row.pack_start(self._key, True, True, 0)
+        self._key_row.pack_start(button("Save", self._save_key), False, False, 0)
+        self.pack_start(self._key_row, False, False, 0)
+        self._change = button("Change key", self._change_key)
+        self._change.set_halign(Gtk.Align.START)
+        self.pack_start(self._change, False, False, 0)
+        self.update({})
+
+    def focus(self) -> None:
+        self._objective.grab_focus()
+
+    def update(self, legacy: dict[str, Any]) -> None:
+        self._legacy = legacy
+        build = legacy.get("build", {})
+        ready = legacy.get("ready", False)
+        if ready:
+            when = time.strftime("%d %b %H:%M", time.localtime(legacy["updated"])) if legacy.get("updated") else "?"
+            self._roster.set_text(f"✓ Your roster: {legacy['trainees']} trainees, {legacy['veterans']} veterans, "
+                                  f"{legacy['supports']} supports ({when})")
+        else:
+            self._roster.set_text("○ Your roster is not known yet. Leave this running and start the game, or go back "
+                                  "to its title screen and enter again. It is read when you log in.")
+        self._go.set_sensitive(ready and not build.get("busy"))
+        progress = build.get("step") if build.get("busy") else build.get("error")
+        self._progress.set_text(progress or "")
+        self._progress.set_visible(bool(progress))
+        self._has_key = legacy.get("has_key", False)
+        self._show_key()
+
+    def _show_key(self, note: str = "") -> None:
+        entering = self._editing_key or not self._has_key
+        saved = "✓ uma.moe key saved: goals can use legacies you borrow."
+        if self._has_key and not self._legacy.get("can_borrow", True):
+            saved = "uma.moe key saved, but borrowing needs the Python package requests."
+        self._key_note.set_text(note or (self.KEY_STEPS if entering else saved))
+        self._key_row.set_visible(entering)
+        self._change.set_visible(not entering)
+
+    def _change_key(self) -> None:
+        self._editing_key = True
+        self._show_key("Paste a new key, or save an empty box to remove the current one.")
+
+    def _save_key(self) -> None:
+        key = self._key.get_text().strip()
+        if not key and not self._has_key:
+            return
+
+        def done(ok: bool, note: str) -> None:
+            self._editing_key = self._editing_key and not ok
+            if ok:
+                self._key.set_text("")
+                self._has_key = bool(key)
+            self._show_key(note)
+
+        self._key_note.set_text("Checking the key with uma.moe…")
+        self.client.post("/legacy", then=done, key=key)
+
+    def _build(self) -> None:
+        objective = self._objective.get_text().strip()
+        if objective and self._go.get_sensitive():
+            self.client.post("/goal", objective=objective)
+
+
 class Feed(Panel):
     STATES = {"idle": "Idle", "thinking": "Thinking…", "streaming": "Streaming", "error": "Error", "offline": "Offline"}
 
@@ -423,7 +538,16 @@ class Feed(Panel):
                             "Clear the feed and start a new agent session"), False, False, 0)
         top.pack_end(button("Edit goal", self._toggle_editor, "Change the coaching prompt for this session"),
                      False, False, 0)
+        top.pack_end(button("New goal", self.toggle_form, "Write a goal from an objective, using your legacies"),
+                     False, False, 0)
         self.content.pack_start(top, False, False, 0)
+        self.form = GoalForm(client, self.toggle_form)
+        self.form.show_all()
+        self.form.update({})
+        self.form.set_no_show_all(True)
+        self.form.hide()
+        self._building = False
+        self.content.pack_start(self.form, False, False, 0)
         self._goal = ""
         self._editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, no_show_all=True)
         self._goal_view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
@@ -439,7 +563,7 @@ class Feed(Panel):
         self._buffer.create_tag("head", foreground="#a5abbd", scale=0.85)
         self._scroll = scrolled(self._view)
         self.content.pack_start(self._scroll, True, True, 0)
-        entry_row = Gtk.Box(spacing=4)
+        entry_row = self._entry_row = Gtk.Box(spacing=4)
         self._entry = Gtk.Entry(placeholder_text="Ask about this turn…")
         self._entry.connect("activate", lambda _: self._send())
         entry_row.pack_start(self._entry, True, True, 0)
@@ -449,8 +573,25 @@ class Feed(Panel):
     def set_goal(self, text: str) -> None:
         self._goal = text
 
+    def toggle_form(self, show: bool | None = None) -> None:
+        show = not self.form.get_visible() if show is None else show
+        self._editor.hide()
+        self.form.set_visible(show)
+        self._scroll.set_visible(not show)
+        self._entry_row.set_visible(not show)
+        if show:
+            self.form.focus()
+
+    def show_legacy(self, legacy: dict[str, Any]) -> None:
+        self.form.update(legacy)
+        build = legacy["build"]
+        if self._building and not build["busy"] and not build["error"]:
+            self.toggle_form(False)  # the new goal and what to pick are in the feed
+        self._building = build["busy"]
+
     def _toggle_editor(self) -> None:
         show = not self._editor.get_visible()
+        self.toggle_form(False)
         if show:
             self._goal_view.get_buffer().set_text(self._goal)
             for child in self._editor.get_children():
@@ -588,9 +729,16 @@ class Overlay:
         self.recommendations = Recommendations(client, self.layout["recommendations"], self.save)
         self.feed = Feed(client, self.layout["feed"], self.save)
         self.plan = Plan(client, self.layout["plan"], self.save)
+        self.recommendations.new_goal = self.open_form
         self.panels = {"recommendations": self.recommendations, "feed": self.feed, "plan": self.plan}
         for panel in self.panels.values():
             panel.start()
+
+    def open_form(self) -> None:
+        self.feed.toggle(True)
+        if self.layout["feed"].get("collapsed"):
+            self.feed.toggle_collapsed()
+        self.feed.toggle_form(True)
 
     def save(self) -> None:
         LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -603,6 +751,7 @@ class Overlay:
             self.recommendations.show_recommendation(data["recommendation"])
             self.feed.set_messages(data["feed"])
             self.plan.show_plan(data["plan"])
+            self.feed.show_legacy(data["legacy"])
             self.feed.set_status(data["status"])
         elif event == "state_update":
             self.recommendations.show_summary(data)
@@ -611,6 +760,8 @@ class Overlay:
             self.recommendations.show_recommendation(data)
         elif event == "plan_update":
             self.plan.show_plan(data)
+        elif event == "legacy_update":
+            self.feed.show_legacy(data)
         elif event == "feedback_message":
             self.feed.add_message(data)
         elif event == "feedback_delta":

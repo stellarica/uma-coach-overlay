@@ -14,8 +14,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import llm, prompts, state_extractor as se
+from . import goal_builder, llm, prompts, state_extractor as se
 from .config import Config
+from .legacy import Legacy, LegacyError
 from .master_db import MasterDB
 from .output_parser import DualChannelParser
 
@@ -98,6 +99,9 @@ class Coach:
         self._plan_for: tuple[Any, ...] | None = None  # goal, career and turn of the last attempt
         self._plan_run: llm.Run | None = None
         self._plan_token = 0
+        self.legacy = Legacy(config, db)
+        self._build = {"busy": False, "step": "", "error": ""}
+        self._build_run: llm.Run | None = None
         self._goal, self._goal_name = self._load_goal()
         self._worker = threading.Thread(target=self._loop, name="coach", daemon=True)
         self._worker.start()
@@ -108,6 +112,12 @@ class Coach:
         packet = se.decode(body)
         if packet is None:
             return ""
+        if self.legacy.capture(packet):
+            status = self.legacy.status()
+            log(f"roster saved: {status['trainees']} trainees, {status['veterans']} veterans, "
+                f"{status['supports']} supports")
+            self._emit_legacy()
+            return ""  # account data, not a career screen, and never recorded
         self._record(url, body)
         with self._lock:
             before = self._career.career_key
@@ -187,7 +197,7 @@ class Coach:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            for run in (self._run, self._plan_run):
+            for run in (self._run, self._plan_run, self._build_run):
                 if run:
                     run.cancel()
             self._wake.notify_all()
@@ -202,6 +212,7 @@ class Coach:
                 "recommendation": self._recommendation,
                 "feed": [dict(m) for m in self._feed],
                 "plan": dict(self._plan),
+                "legacy": self._legacy_state(),
                 "status": dict(self._status),
             }
 
@@ -397,6 +408,65 @@ class Coach:
             if token == self._plan_token:
                 self._plan_run = None
                 self._set_plan(busy=False, **result)
+
+    # -- new goal from an objective ----------------------------------------
+
+    def _legacy_state(self) -> dict[str, Any]:
+        return {**self.legacy.status(), "build": dict(self._build)}
+
+    def _emit_legacy(self, **build: Any) -> None:
+        with self._lock:
+            self._build.update(build)
+            self.hub.emit("legacy_update", self._legacy_state())
+
+    def save_key(self, key: str) -> str:
+        note = self.legacy.save_key(key)
+        self._emit_legacy()
+        return note
+
+    def build_goal(self, objective: str) -> None:
+        """Write a goal for an objective in the background and select it."""
+        with self._lock:
+            if self._build["busy"]:
+                raise LegacyError("a goal is already being written")
+            self._emit_legacy(busy=True, step="Starting…", error="")
+            self._add_message("you", f"New goal: {objective}")
+            threading.Thread(target=self._write_goal, args=(objective, self._goal), name="goal", daemon=True).start()
+
+    def _write_goal(self, objective: str, example: str) -> None:
+        def ask(system: str, message: str) -> str:
+            def attempt(backend: str) -> str:
+                with self._lock:
+                    if self._closed:
+                        raise llm.Cancelled
+                    run = self._build_run = self._run_factory(
+                        backend,
+                        llm.build_command(backend, llm.find_binary(backend), system, self.config.model_for(backend)),
+                        llm.build_stdin(backend, message, system=system), self.config.turn_timeout_s * 2)
+                text = "".join(text for kind, text in run if kind == "delta").strip()
+                if not text:
+                    raise llm.LLMError(f"{backend}: empty reply")
+                return text
+            return self._with_fallback(self._backends(), attempt)
+
+        try:
+            name, text = goal_builder.build(objective, self.legacy, self.config.prompts_dir, example, ask,
+                                            lambda step: self._emit_legacy(step=step))
+            with self._lock:
+                self.set_prompt(preset=name, run=True)
+                message = self._add_message(
+                    "coach", f"**New goal saved and selected:** {name}\n\n{goal_builder.setup_section(text) or text}")
+                self.hub.emit("feedback_done", {"id": message["id"], "total_ms": 0})
+            self._emit_legacy(busy=False, step="", error="")
+        except llm.Cancelled:
+            pass
+        except Exception as exc:
+            log(f"new goal failed: {exc}")
+            with self._lock:
+                self._add_message("system", f"No goal was written: {exc}")
+            self._emit_legacy(busy=False, step="", error=str(exc))
+        finally:
+            self._build_run = None
 
     # -- running a CLI -----------------------------------------------------
 

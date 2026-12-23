@@ -71,6 +71,8 @@ Filename: "{app}\run.cmd"; WorkingDir: "{app}"; Description: "Start Uma Coach"; 
 Filename: "{app}\runtime\bin\python.exe"; Parameters: """{app}\run.py"" setup --remove --quiet"; Flags: runhidden; RunOnceId: "RemovePlugin"
 
 [UninstallDelete]
+; The roster and the uma.moe key.
+Type: filesandordirs; Name: "{app}\legacy"
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\daemon"
 Type: filesandordirs; Name: "{app}\overlay"

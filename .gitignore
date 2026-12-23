@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 /config.toml
 /records/
+/legacy/
+/prompts/my_*.md
 /dist/
 /build/
 /runtime/

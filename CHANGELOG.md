@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **New goal** button: type an objective and the coach runs uma-legacy-optimizer on your roster, then
+  writes and selects a goal with the legacies and support cards to pick. Also `ctl goal "objective"`.
+- The plugin now also forwards the roster the game sends at login. The daemon saves it in `legacy/` as
+  the same three files umadump writes, so the optimizer can also be run by hand on that folder.
+- uma.moe key setup in the overlay, with instructions and a check. It adds legacies to borrow.
+
+This needs the new `uma_coach.dll`. With an older one everything else works, but the roster stays unknown
+unless `legacy_data_dir` points to a umadump folder.
+
 ## 0.3.0 - 2026-12-23
 
 ### Added

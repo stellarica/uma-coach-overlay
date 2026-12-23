@@ -56,6 +56,7 @@ def control(config: cfg.Config, args: argparse.Namespace) -> int:
         "refresh": ("/refresh", {}),
         "plan": ("/plan", {}),
         "screenshot": ("/screenshot", {"question": args.value or ""}),
+        "goal": ("/goal", {"objective": args.value or ""}),
         "ask": ("/ask", {"question": args.value or ""}),
         "reset": ("/config", {"reset_session": True}),
         "backend": ("/config", {"backend": args.value or ""}),
@@ -79,8 +80,8 @@ def main() -> int:
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="mode")
     ctl = sub.add_parser("ctl", help="control a running daemon (for hotkeys)")
-    ctl.add_argument("command", choices=("toggle", "quit", "refresh", "plan", "screenshot", "ask", "reset", "backend"))
-    ctl.add_argument("value", nargs="?", help=f"toggle: {', '.join(UI_WINDOWS)}; ask/screenshot: a question")
+    ctl.add_argument("command", choices=("toggle", "quit", "refresh", "plan", "screenshot", "goal", "ask", "reset", "backend"))
+    ctl.add_argument("value", nargs="?", help=f"toggle: {', '.join(UI_WINDOWS)}; ask/screenshot: a question; goal: an objective")
     args = parser.parse_args()
     try:
         config = cfg.load(args.config)

@@ -37,6 +37,7 @@ class Config:
     active_prompt: str = ""
     master_mdb: str = ""
     record_dir: str = ""
+    legacy_data_dir: str = ""
     triggers: dict[str, bool] = dataclasses.field(default_factory=lambda: dict.fromkeys(TRIGGERS, True))
 
     @property
