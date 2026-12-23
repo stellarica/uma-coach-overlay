@@ -17,6 +17,7 @@ listen_port = 4693       # packets, API and SSE all share this port
 active_prompt = "prompts/cm24_nice_nature_debuff.md"
 master_mdb = ""          # auto-detected when blank
 record_dir = ""          # set to a folder to save raw career packets for replay/debugging
+legacy_data_dir = ""     # folder with umadump JSON files; blank = the coach reads your roster at login
 
 [triggers]
 training = true          # training home screen

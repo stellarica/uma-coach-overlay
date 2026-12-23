@@ -4,13 +4,15 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const QUEUE: usize = 128;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(150);
 const IO_TIMEOUT: Duration = Duration::from_millis(1500);
+/// How often to offer an undelivered roster again, so the coach may be started after the game.
+const ROSTER_RETRY: Duration = Duration::from_secs(5);
 const OFFLINE_BACKOFF: Duration = Duration::from_secs(2);
 
 pub static ONLINE: AtomicBool = AtomicBool::new(false);
@@ -47,24 +49,55 @@ pub fn control(path: &'static str, json: &str) {
 
 fn run(addr: SocketAddr, rx: Receiver<Job>) {
     let mut retry_at = Instant::now();
-    while let Ok(job) = rx.recv() {
-        // A click in the menu always tries; packets respect the backoff.
-        if job.packet.is_some() && Instant::now() < retry_at {
-            DROPPED.fetch_add(1, Relaxed);
-            continue;
-        }
-        match post(addr, &job) {
-            Ok(()) => {
-                ONLINE.store(true, Relaxed);
-                SENT.fetch_add(1, Relaxed);
-            }
-            Err(_) => {
-                ONLINE.store(false, Relaxed);
+    let mut roster: Vec<Job> = Vec::new(); // the newest undelivered response of each account endpoint
+    loop {
+        let received = if roster.is_empty() {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            rx.recv_timeout(ROSTER_RETRY)
+        };
+        match received {
+            Ok(job) if is_roster(&job) => keep_newest(&mut roster, job),
+            // A click in the menu always tries; packets respect the backoff.
+            Ok(job) if job.packet.is_some() && Instant::now() < retry_at => {
                 DROPPED.fetch_add(1, Relaxed);
+            }
+            Ok(job) => {
+                if !deliver(addr, &job) {
+                    DROPPED.fetch_add(1, Relaxed);
+                    retry_at = Instant::now() + OFFLINE_BACKOFF;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        while !roster.is_empty() && Instant::now() >= retry_at {
+            if deliver(addr, &roster[0]) {
+                roster.remove(0);
+            } else {
                 retry_at = Instant::now() + OFFLINE_BACKOFF;
             }
         }
     }
+}
+
+fn deliver(addr: SocketAddr, job: &Job) -> bool {
+    let sent = post(addr, job).is_ok();
+    ONLINE.store(sent, Relaxed);
+    if sent {
+        SENT.fetch_add(1, Relaxed);
+    }
+    sent
+}
+
+fn is_roster(job: &Job) -> bool {
+    job.packet.as_ref().is_some_and(|(_, url)| crate::hooks::is_account(url))
+}
+
+fn keep_newest(roster: &mut Vec<Job>, job: Job) {
+    let url = |j: &Job| j.packet.as_ref().map(|(_, url)| url.clone());
+    roster.retain(|old| url(old) != url(&job));
+    roster.push(job);
 }
 
 /// Header values come from the game, so anything outside printable ASCII is percent-encoded.
@@ -127,6 +160,22 @@ mod tests {
         assert!(head.contains("Content-Length: 3\r\n"));
         assert!(head.contains("X-Hachimi-Game-Url: https://x/single_mode%0D%0AEvil: 1\r\n"));
         assert!(!head.contains("\r\nEvil"));
+    }
+
+    #[test]
+    fn only_the_newest_roster_waits_for_the_daemon() {
+        let job = |url: &str, body: u8| Job {
+            path: "/notify/response",
+            packet: Some(("id".into(), url.into())),
+            body: vec![body],
+        };
+        assert!(is_roster(&job("https://h/load/index", 1)));
+        assert!(!is_roster(&job("https://h/single_mode/load", 1)));
+        let mut roster = Vec::new();
+        for (url, body) in [("h/load/index", 1), ("h/trained_chara/load", 2), ("h/load/index", 3)] {
+            keep_newest(&mut roster, job(url, body));
+        }
+        assert_eq!(roster.iter().map(|j| j.body[0]).collect::<Vec<_>>(), [2, 3]);
     }
 
     #[test]

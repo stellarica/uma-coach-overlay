@@ -9,6 +9,7 @@ from typing import Any
 
 SYSTEM_BASE = "_system_base.md"  # turn-by-turn advice
 PLAN_BASE = "_goal_plan.md"  # the Goal Plan window
+BUILDER_BASE = "_goal_builder.md"  # writes a goal from an objective
 
 # Facts about this program's own data that the user's system prompt cannot be expected to cover.
 INPUT_NOTES = """\
@@ -19,6 +20,17 @@ INPUT_NOTES = """\
   complete a goddess Wisdom (burst). blue = Godolphin Barb, red = Darley Arabian, yellow = Byerley Turk.
 - Event options are numbered from top to bottom. "skills_buyable" costs already include discounts.
 - The build goal is sent once and stays active until another one replaces it.
+"""
+
+# So a question typed into the feed gets the right answer.
+SETUP_NOTES = """\
+### If the player asks about new goals, the legacy optimizer or an uma.moe key
+- New goal: press "New goal" in the Agent Live Feed, type an objective, press Build. The coach runs
+  uma-legacy-optimizer on the player's roster and writes the goal. The optimizer is downloaded by itself.
+- Roster: read when the player logs in to the game while Uma Coach is running. Nothing to export.
+- uma.moe key (optional, adds legacies to borrow): sign in at https://uma.moe/login with Google or Discord, open
+  https://uma.moe/settings, create a named key under API Keys, copy it (it is shown only once), and paste it
+  under "New goal". Never ask the player to type the key into this chat.
 """
 
 _STAT = {
@@ -64,15 +76,17 @@ def progress(snapshot: dict[str, Any], targets: dict[str, int]) -> str:
     return " | ".join([*parts, f"Turn {snapshot['turn']}/{snapshot['max_turn']}"])
 
 
-def load_system(folder: Path, name: str = SYSTEM_BASE) -> str:
-    """A system prompt for either CLI: the user's file plus the input notes."""
+def load_system(folder: Path, name: str = SYSTEM_BASE, notes: bool = True) -> str:
+    """A system prompt for either CLI: the user's file plus notes about this program."""
     try:
         base = (folder / name).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         base = ""
     if not base:
         raise FileNotFoundError(f"{folder / name} is missing or empty; it holds a system prompt the coach needs")
-    return f"{base}\n\n{INPUT_NOTES}"
+    if not notes:
+        return base
+    return f"{base}\n\n{INPUT_NOTES}" + (f"\n{SETUP_NOTES}" if name == SYSTEM_BASE else "")
 
 
 def list_presets(folder: Path) -> list[str]:

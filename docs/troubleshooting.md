@@ -42,5 +42,13 @@ Try a faster model, or the other backend.
 
 **A window is gone.** Run `./ctl.sh toggle all`, or restart `./run.sh`: every window is shown at start.
 
+**New goal says the roster is not known.** Keep the coach running, then start the game or go back to its title
+screen and enter again. The terminal then prints `roster saved`. If it does not, `uma_coach.dll` is probably
+older than the coach: run the installer again, or copy the new one. As a fallback, point `legacy_data_dir` at a
+folder with `umadump` files.
+
+**A new goal has no legacies to borrow.** Add a uma.moe key under **New goal**. On Linux this also needs
+`python-requests`.
+
 **The port is taken.** Another daemon is still running. Stop it, or change `listen_port` and
 `hachimi/uma_coach.json` together.

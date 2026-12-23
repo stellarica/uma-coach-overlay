@@ -16,7 +16,7 @@ from pathlib import Path
 
 SKIP_STDLIB = {"test", "idlelib", "tkinter", "turtledemo", "ensurepip", "venv", "pydoc_data", "site-packages",
                "Tools", "__pycache__"}
-PACKAGES = ("gi", "msgpack")
+PACKAGES = ("gi", "msgpack", "requests", "urllib3", "idna", "certifi", "charset_normalizer")
 TYPELIBS = ("Atk", "GLib", "GLibWin32", "GModule", "GObject", "Gdk", "GdkPixbuf", "GdkWin32", "Gio", "GioWin32",
             "Gtk", "HarfBuzz", "Pango", "PangoCairo", "cairo", "freetype2", "win32")
 # Loaded by name at run time, so no import table mentions them.

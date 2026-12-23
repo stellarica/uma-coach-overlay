@@ -18,6 +18,7 @@ A setting missing from your file uses the default below.
 | `active_prompt` | `""` | The goal in use, such as `"prompts/my_goal.md"` |
 | `master_mdb` | `""` | Path to the game's `master.mdb`; blank finds it automatically |
 | `record_dir` | `""` | Folder for raw career packets, for debugging |
+| `legacy_data_dir` | `""` | Folder with `umadump` JSON files for new goals; blank uses the roster read at login |
 
 `[triggers]` turns each kind of screen on or off for Auto: `training`, `event`, `race`, `skills`.
 
@@ -36,6 +37,7 @@ use the refresh hotkey.
 | `quit` | Closes the windows and stops the daemon |
 | `refresh` | Asks again about the current screen |
 | `plan` | Rewrites the Goal Plan |
+| `goal "objective"` | Builds a new goal with the legacy optimizer |
 | `ask "question"` | Asks a follow-up question |
 | `screenshot ["question"]` | Sends a capture of the game window |
 | `backend agy\|claude` | Switches backend |

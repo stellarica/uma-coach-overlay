@@ -46,7 +46,7 @@ Needs Sway (other layer-shell compositors should work but are untested), Python 
 a logged-in `agy` or `claude` CLI.
 
 ```sh
-sudo pacman -S python-msgpack python-gobject gtk3 gtk-layer-shell grim   # Arch names
+sudo pacman -S python-msgpack python-requests python-gobject gtk3 gtk-layer-shell grim   # Arch names
 ./run.sh                          # starts the daemon and all windows
 python daemon/mock_turn.py        # another terminal: posts a sample turn, no game needed
 python daemon/mock_turn.py event  # also: race, skills
@@ -98,6 +98,23 @@ coach := EnvGet("LOCALAPPDATA") "\Programs\UmaCoach\ctl.cmd"
 `screenshot` captures only the game window and sends it to `claude`, for when packets are not enough.
 It refuses if the game is not visible.
 
+### New goal from an objective
+
+Press **New goal** in the Agent Live Feed (or **Goal → New goal from an objective…**), type what the next
+career should achieve, such as `CM24 ace: Special Week, late surger`, and press **Build goal**. The coach
+compares your own legacies and supports with
+[uma-legacy-optimizer](https://github.com/stellarica/uma-legacy-optimizer), then writes a goal and selects it.
+The feed shows which legacies and cards to pick. It takes about a minute.
+
+- **Your roster** is read when you log in to the game while Uma Coach is running. There is nothing to export.
+- **The optimizer** is downloaded on first use, checked against its checksum, and refreshed daily.
+- **Borrowed legacies** are optional and need a free uma.moe API key:
+  1. Sign in at <https://uma.moe/login> with Google or Discord.
+  2. Open <https://uma.moe/settings> and create a key under **API Keys**, with any name.
+  3. Copy it at once, because it is shown only once, and paste it under **New goal**.
+
+Goals are saved as `prompts/my_*.md`, so you can edit them like any other.
+
 **Prompts** live in `prompts/`:
 
 - `_system_base.md` is the system prompt for every goal: the coach's role, its output format and its
@@ -105,6 +122,7 @@ It refuses if the game is not visible.
   a new agent session. It is required. Keep the `<RECOMMENDATION_JSON>` field names, because the
   recommendations window reads them.
 - `_goal_plan.md` is the system prompt for the Goal Plan window. Edits apply to the next plan.
+- `_goal_builder.md` is the system prompt that writes new goals.
 - Every other `.md` or `.txt` file is a goal you can pick in the overlay. Files starting with `_` are
   never listed. After editing the active goal, pick it again to reload it.
 
@@ -147,7 +165,10 @@ most 320×250, and cannot be moved, resized or collapsed, so two of them would c
 plugin is therefore only a forwarder, and the windows are a separate app.
 
 **Safety.** The daemon listens on loopback and refuses requests from web pages. Request bodies can
-hold login data: they are dropped unread, and only decoded career state ever reaches a CLI.
+hold login data: they are dropped unread, and login requests are never even forwarded. From the login
+response only the trainee, veteran and support lists are kept, in `legacy/`. Your agent CLI gets decoded career
+state and, when you build a goal, your trainee names and the optimizer's results. The uma.moe key is stored in
+`legacy/.env`, readable only by you, and sent only to uma.moe.
 
 | Endpoint | Purpose |
 |---|---|
@@ -155,6 +176,8 @@ hold login data: they are dropped unread, and only decoded career state ever rea
 | `GET /state`, `GET /events` | Current state; SSE stream |
 | `POST /ask` | `{"question": "..."}` |
 | `POST /prompt` | `{"preset": "x.md"}` or `{"text": "..."}`, plus `"run": true` |
+| `POST /goal` | `{"objective": "..."}`: build a goal with the legacy optimizer |
+| `POST /legacy` | `{"key": "..."}`: check and save the uma.moe key; empty removes it |
 | `POST /config` | `backend`, `model`, `auto_trigger`, `reset_session` |
 | `POST /refresh`, `/plan`, `/screenshot`, `/ui` | Re-evaluate; rewrite the plan; capture; `{"toggle": "feed"}` |
 
@@ -168,7 +191,7 @@ cd plugin && cargo test && cargo build --release --target x86_64-pc-windows-gnu 
 ### Windows from source
 
 Install [MSYS2](https://www.msys2.org) in its default folder, open **MSYS2 UCRT64** and run
-`pacman -S mingw-w64-ucrt-x86_64-{python-msgpack,python-gobject,gtk3}`. Then use `run.cmd` and `ctl.cmd`.
+`pacman -S mingw-w64-ucrt-x86_64-{python-msgpack,python-requests,python-gobject,gtk3}`. Then use `run.cmd` and `ctl.cmd`.
 CI builds the installer from `packaging/`; every run keeps it as an artifact.
 
 To release, set the same version in `plugin/Cargo.toml`, `plugin/Cargo.lock` and

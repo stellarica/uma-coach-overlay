@@ -33,13 +33,19 @@ Set `stat_targets` in JSON to: `{"spd": 1100, "sta": 1100, "pow": 900, "gut": 60
 
 The keys are `spd`, `sta`, `pow`, `gut` and `wit`, with whole numbers. You may leave some out.
 
-## The two system prompts
+## Let the coach write it
+
+**New goal** in the Agent Live Feed writes a goal from one sentence, using your own legacies and supports. See
+the [README](../README.md#new-goal-from-an-objective). Edit the `my_*.md` file afterwards as you like.
+
+## The system prompts
 
 | File | Used for | When an edit applies |
 |---|---|---|
 | `_system_base.md` | Turn-by-turn advice | Next turn, in a new agent session |
 | `_goal_plan.md` | Goal Plan window | Next plan (press **⟳ Update**) |
+| `_goal_builder.md` | Writing a new goal | Next **Build goal** |
 
 Keep the `<RECOMMENDATION_JSON>` tags and field names in `_system_base.md`: the recommendations window
-reads them. The daemon appends a few notes about its own data to both files (`INPUT_NOTES` in
+reads them. The daemon appends a few notes about its own data to the first two files (`INPUT_NOTES` in
 `daemon/uma_coach/prompts.py`).

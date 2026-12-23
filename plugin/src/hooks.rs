@@ -117,7 +117,13 @@ fn request_id() -> String {
 }
 
 fn wanted(url: &str) -> bool {
-    FORWARD_ALL.load(Relaxed) || url.contains("single_mode")
+    FORWARD_ALL.load(Relaxed) || url.contains("single_mode") || is_account(url)
+}
+
+/// Responses that carry the roster: login, and the veteran list when the game refreshes it.
+pub fn is_account(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    path.ends_with("/load/index") || path.ends_with("/trained_chara/load")
 }
 
 type Transform = extern "C" fn(usize, usize) -> usize;
@@ -163,6 +169,9 @@ extern "C" fn www_post(this: usize, url: usize, data: usize, headers: usize, met
         }
         let id = request_id();
         tracker().posted(this, id.clone(), url.clone());
+        if is_account(&url) {
+            return None; // a login request holds credentials; only its response is needed
+        }
         forward::enqueue(forward::Job { path: "/notify/request", packet: Some((id, url)), body: body? });
         Some(())
     });
@@ -282,6 +291,9 @@ mod tests {
     fn only_career_endpoints_by_default() {
         assert!(wanted("https://h/umamusume/single_mode_venus/exec_command"));
         assert!(!wanted("https://h/umamusume/payment/item_list"));
+        assert!(is_account("https://h/umamusume/load/index?x=1") && wanted("https://h/umamusume/load/index"));
+        assert!(is_account("https://h/umamusume/trained_chara/load"));
+        assert!(!wanted("https://h/umamusume/friend/load") && !wanted("https://h/umamusume/preload/index_x"));
         let (a, b) = (request_id(), request_id());
         assert!(a.len() == 32 && a != b);
     }

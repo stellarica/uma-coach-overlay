@@ -11,6 +11,7 @@ from typing import Any
 from . import __version__, prompts, screenshot
 from .coach import Coach, log, sse_frame
 from .config import ConfigError
+from .legacy import LegacyError
 
 MAX_BODY = 32 * 1024 * 1024
 KEEPALIVE_S = 10
@@ -81,6 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             "/notify/request": self._notify_request, "/notify/response": self._notify_response,
             "/prompt": self._prompt, "/ask": self._ask, "/config": self._config,
             "/refresh": self._refresh, "/plan": self._plan, "/ui": self._ui, "/screenshot": self._screenshot,
+            "/goal": self._goal, "/legacy": self._legacy,
         })
 
     def _dispatch(self, routes: dict[str, Any]) -> None:
@@ -93,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._reply(404, {"error": "not found"})
             handler()
-        except (BadRequest, ConfigError, screenshot.ScreenshotError, FileNotFoundError) as exc:
+        except (BadRequest, ConfigError, screenshot.ScreenshotError, LegacyError, FileNotFoundError) as exc:
             self._reply(400, {"error": str(exc)})
         except (ConnectionError, TimeoutError):
             self.close_connection = True
@@ -153,6 +155,19 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.coach.refresh_plan():
             raise BadRequest("no career state yet")
         self._reply(202, {"ok": True})
+
+    def _goal(self) -> None:
+        objective = self._json().get("objective")
+        if not isinstance(objective, str) or not objective.strip():
+            raise BadRequest("say what the next career should achieve")
+        self.server.coach.build_goal(objective.strip()[:1000])
+        self._reply(202, {"ok": True})
+
+    def _legacy(self) -> None:
+        key = self._json().get("key")
+        if not isinstance(key, str):
+            raise BadRequest('expected {"key": "..."}; an empty key removes it')
+        self._reply(200, {"ok": True, "note": self.server.coach.save_key(key)})
 
     def _ui(self) -> None:
         data = self._json()

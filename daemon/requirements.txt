@@ -1,1 +1,2 @@
 msgpack>=1.0
+requests>=2.31  # optional: uma.moe borrow search
