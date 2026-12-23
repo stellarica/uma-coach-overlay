@@ -27,11 +27,15 @@ jobs:
         with:
           name: uma_coach-dll
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
       - name: Package
         run: |
           name="uma-coach-overlay-$GITHUB_REF_NAME"
-          git archive --format=tar --prefix="$name/" HEAD \
-            README.md CHANGELOG.md docs config.example.toml run.sh ctl.sh daemon overlay prompts | gzip -9 > "dist/$name.tar.gz"
+          files="README.md CHANGELOG.md docs config.example.toml run.py run.sh ctl.sh run.cmd ctl.cmd packaging daemon overlay prompts"
+          git archive --format=tar --prefix="$name/" HEAD $files | gzip -9 > "dist/$name.tar.gz"
           cd dist && sha256sum -- * > SHA256SUMS
       - name: Take the release notes from the changelog
         run: |

@@ -22,6 +22,7 @@ from typing import Any
 
 WORK_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uma-coach" / "cwd"
 QUOTA_COOLDOWN_S = 900.0
+WINDOWS = os.name == "nt"
 _QUOTA = re.compile(r"RESOURCE_EXHAUSTED|quota|rate.?limit|usage limit|\b429\b|overloaded", re.IGNORECASE)
 
 # agy has no "no tools" switch, so every permission category is denied. Headless mode also
@@ -50,8 +51,13 @@ class Cancelled(Exception):
 
 def find_binary(backend: str) -> str:
     override = os.environ.get(f"UMA_COACH_{backend.upper()}_BIN")
-    local = Path.home() / ".local/bin" / backend
-    path = override or (str(local) if local.is_file() else shutil.which(backend))
+    name = f"{backend}.exe" if WINDOWS else backend
+    local = Path.home() / ".local/bin" / name
+    path = override or (str(local) if local.is_file() else shutil.which(name))
+    if not path and WINDOWS and shutil.which(backend):
+        # npm installs a .cmd wrapper. cmd.exe would cut the system prompt at its first line break.
+        raise LLMError(f"{backend} is only installed as a script; install its native Windows version, "
+                       f"or set UMA_COACH_{backend.upper()}_BIN to an .exe")
     if not path:
         raise LLMError(f"{backend} CLI not found")
     return path
@@ -156,11 +162,19 @@ class Run:
         if proc:
             self._stop(proc)
 
-    def _stop(self, proc: subprocess.Popen[str]) -> None:
-        """SIGINT now, SIGKILL after the grace period, without blocking the caller."""
+    def _stop(self, proc: subprocess.Popen[str], finished: bool = False) -> None:
+        """SIGINT now, SIGKILL after the grace period, without blocking the caller.
+
+        Windows has no SIGINT for a single process, so a turn is killed at once there. One that has
+        `finished` answering still gets the grace period, to save its session.
+        """
         if proc.poll() is not None:
             return
-        proc.send_signal(signal.SIGINT)
+        if not WINDOWS:
+            proc.send_signal(signal.SIGINT)
+        elif not finished:
+            proc.kill()
+            return
 
         def kill() -> None:
             try:
@@ -184,7 +198,8 @@ class Run:
                 try:
                     proc = self._proc = subprocess.Popen(
                         self.command, cwd=WORK_DIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                        text=True, encoding="utf-8", errors="replace", bufsize=1)
+                        text=True, encoding="utf-8", errors="replace", bufsize=1,
+                        creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
                 except OSError as exc:
                     raise LLMError(f"cannot start {self.backend}: {exc}") from exc
             timer = threading.Timer(self.timeout_s, self._expire)
@@ -207,7 +222,7 @@ class Run:
                         break
             finally:
                 timer.cancel()
-                self._stop(proc)
+                self._stop(proc, finished=done)
                 proc.stdout.close()
                 proc.wait(self.grace_s + 5)
             if self._cancelled:

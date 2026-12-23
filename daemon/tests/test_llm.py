@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import threading
 import time
@@ -100,6 +101,37 @@ def cancel_after_first_event(run):
 INIT = 'print(\'{"type":"system","subtype":"init","session_id":"s"}\');'
 
 
+def test_find_binary_on_windows_skips_script_wrappers(monkeypatch, tmp_path):
+    monkeypatch.setattr(llm, "WINDOWS", True)
+    monkeypatch.setattr(llm.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("UMA_COACH_CLAUDE_BIN", raising=False)
+    installed = {"claude": "C:/npm/claude.cmd"}
+    monkeypatch.setattr(llm.shutil, "which", installed.get)
+    with pytest.raises(llm.LLMError, match="native Windows version"):
+        llm.find_binary("claude")
+    with pytest.raises(llm.LLMError, match="agy CLI not found"):
+        llm.find_binary("agy")
+    installed["claude.exe"] = "C:/bin/claude.exe"
+    assert llm.find_binary("claude") == "C:/bin/claude.exe"
+
+
+def test_finished_run_may_still_save_its_session(tmp_path):
+    saved = tmp_path / "saved"
+    result = 'print(\'{"type":"result","subtype":"success","result":"ok"}\', flush=True)'
+    code = (f"import signal,time,pathlib\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\n{result}\n"
+            f"time.sleep(0.3)\npathlib.Path({str(saved)!r}).touch()")
+    assert list(script(code, grace_s=5)) == [("done", "ok")]
+    assert saved.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_cancel_kills_on_windows():
+    started = time.monotonic()
+    assert cancel_after_first_event(script(f"import time\n{INIT}\ntime.sleep(30)")) == 1
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGINT for one process")
 def test_cancel_interrupts_then_kills():
     polite = f"import time,sys\n{INIT}\ntry:\n time.sleep(30)\nexcept KeyboardInterrupt:\n sys.exit(7)"
     assert cancel_after_first_event(script(polite)) == 7, "SIGINT comes first"

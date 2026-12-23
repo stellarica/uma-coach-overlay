@@ -1,8 +1,9 @@
-"""Manual fallback: capture only the game window on Sway."""
+"""Manual fallback: capture only the game window, on Sway or Windows."""
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Iterator
 from typing import Any
@@ -31,6 +32,15 @@ def game_rect(tree: dict[str, Any]) -> str | None:
 
 def capture_game() -> bytes:
     """PNG of the game window. Refuses rather than capture the rest of the desktop."""
+    if os.name == "nt":
+        from .screenshot_windows import capture
+        try:
+            image = capture()
+        except OSError as exc:
+            raise ScreenshotError(f"screenshot failed: {exc}") from exc
+        if image is None:
+            raise ScreenshotError("the game window is not visible")
+        return image
     try:
         tree = subprocess.run(["swaymsg", "-t", "get_tree"], capture_output=True, check=True, timeout=5).stdout
         rect = game_rect(json.loads(tree))

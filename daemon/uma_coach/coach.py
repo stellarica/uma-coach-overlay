@@ -20,7 +20,7 @@ from .master_db import MasterDB
 from .output_parser import DualChannelParser
 
 FEED_MESSAGES = 30  # about 15 exchanges
-UI_ACTIONS = ("toggle", "show", "hide")
+UI_ACTIONS = ("toggle", "show", "hide", "quit")
 UI_WINDOWS = ("recommendations", "feed", "plan", "all")
 MAX_RECHECKS = 2  # per screen, so a failing CLI is not called forever
 

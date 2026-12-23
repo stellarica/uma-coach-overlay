@@ -1,10 +1,11 @@
 import json
+from pathlib import Path
 
 import mock_turn
 import msgpack
 import pytest
 from uma_coach import state_extractor as se
-from uma_coach.master_db import MasterDB, find_master_mdb
+from uma_coach.master_db import MasterDB, find_master_mdb, steam_libraries
 
 
 def feed(career, name, packet):
@@ -129,6 +130,14 @@ def test_find_master_mdb(tmp_path):
     path.parent.mkdir(parents=True)
     path.touch()
     assert find_master_mdb(home=tmp_path) == path
+
+
+def test_steam_libraries_on_other_drives(tmp_path):
+    assert steam_libraries(tmp_path) == [tmp_path]
+    (tmp_path / "steamapps").mkdir()
+    (tmp_path / "steamapps/libraryfolders.vdf").write_text(
+        '"libraryfolders"\n{\n\t"1"\n\t{\n\t\t"path"\t\t"D:\\\\Games\\\\Steam"\n\t}\n}\n')
+    assert steam_libraries(tmp_path)[1:] == [Path("D:\\Games\\Steam")]
 
 
 @pytest.mark.skipif(find_master_mdb() is None, reason="game not installed")

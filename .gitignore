@@ -5,3 +5,6 @@ __pycache__/
 /config.toml
 /records/
 /dist/
+/build/
+/runtime/
+/plugin_folders.json
