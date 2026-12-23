@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import mock_turn
 import msgpack
@@ -136,7 +137,7 @@ def test_steam_libraries_on_other_drives(tmp_path):
     (tmp_path / "steamapps").mkdir()
     (tmp_path / "steamapps/libraryfolders.vdf").write_text(
         '"libraryfolders"\n{\n\t"1"\n\t{\n\t\t"path"\t\t"D:\\\\Games\\\\Steam"\n\t}\n}\n')
-    assert [str(p) for p in steam_libraries(tmp_path)[1:]] == ["D:\\Games\\Steam"]
+    assert steam_libraries(tmp_path)[1:] == [Path("D:\\Games\\Steam")]
 
 
 @pytest.mark.skipif(find_master_mdb() is None, reason="game not installed")
