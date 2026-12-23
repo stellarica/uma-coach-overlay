@@ -32,8 +32,8 @@ python daemon/mock_turn.py event  # also: race, skills
 Then the plugin:
 
 1. Copy `uma_coach.dll` from the release into the game folder, next to the game's `.exe`.
-2. Add it to `load_libraries` in `hachimi/config.json`, keeping what is there:
-   `"load_libraries": ["HorseACT.dll", "uma_coach.dll"]`.
+2. Add it to `load_libraries` in `hachimi/config.json`:
+   `"load_libraries": ["uma_coach.dll"]`.
 3. Start the game. The Hachimi menu gets an **Uma Coach** section with connection status, window
    toggles and a re-evaluate button.
 
@@ -42,7 +42,7 @@ To use another port, set it in both `config.toml` and `hachimi/uma_coach.json`
 
 **Do not load it together with hachimi-httpforward-plugin.** Both hook the same game functions, and
 the second one to load fails. The daemon accepts that plugin's packets too, so if you already use it,
-point it at port 4693 and skip `uma_coach.dll`. HorseACT hooks different functions.
+point it at port 4693 and skip `uma_coach.dll`.
 
 ## Use
 
@@ -93,7 +93,7 @@ More detail: [writing goals](docs/writing-goals.md), [configuration and commands
 
 ## Limits
 
-- **Only part of a career has been tested in the running game.** A game update can break the hooks or
+- A game update can break the hooks or
   packet fields. The daemon prints one line per career packet, showing how it read the screen. If one
   is wrong, set `record_dir` in `config.toml` to save real packets, then replay
   them with `python daemon/mock_turn.py --replay DIR`.
@@ -110,12 +110,6 @@ More detail: [writing goals](docs/writing-goals.md), [configuration and commands
 **Why not in-game windows?** Hachimi-Edge v0.34's plugin windows are fixed at the screen centre, at
 most 320×250, and cannot be moved, resized or collapsed, so two of them would cover each other. The
 plugin is therefore only a forwarder, and the windows are a separate layer-shell app.
-
-**Reusing adstratica's copilot daemon.** It could not be used directly: it is built around audio
-sessions, waits for whole replies instead of streaming, and needs a token the plugin contract does
-not send. These parts were ported here, and adstratica is unchanged: the CLI lockdown flags and empty
-working directory, process cancellation, quota cooldown with fallback to the other CLI, and the SSE
-fan-out.
 
 **Safety.** The daemon listens on loopback and refuses requests from web pages. Request bodies can
 hold login data: they are dropped unread, and only decoded career state ever reaches a CLI.
