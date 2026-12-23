@@ -63,6 +63,10 @@ def _gains(*sources: Any) -> dict[str, int]:
     return {k: v for k, v in total.items() if v}
 
 
+def _choice_array(event: dict[str, Any]) -> list[dict[str, Any]]:
+    return _items((event.get("event_contents_info") or {}).get("choice_array"))
+
+
 class CareerState:
     """Merges partial responses of one career and renders snapshots from them."""
 
@@ -90,7 +94,10 @@ class CareerState:
         rewards = data.get("choice_reward_array")
         if rewards is not None and "chara_info" not in data:
             self.rewards = _items(rewards)
-            return "event" if self._choices() else ""
+            if self._choices():
+                self.kind = "event"
+                return "event"
+            return ""
         chara = data.get("chara_info")
         if not isinstance(chara, dict) or "turn" not in chara:
             return ""
@@ -105,7 +112,8 @@ class CareerState:
                 self.scenario = {"_name": name, **data[name]}
         if "unchecked_event_array" in data:
             events = _items(data["unchecked_event_array"])
-            self.event = events[0] if events else None
+            # Story scenes without a choice can be queued ahead of the event that has one.
+            self.event = next((e for e in events if len(_choice_array(e)) > 1), events[0] if events else None)
             self.rewards = []
 
         endpoint = url.split("?")[0].rstrip("/").rsplit("/", 1)[-1]
@@ -125,9 +133,15 @@ class CareerState:
             return "training"
         return ""
 
+    def describe(self) -> str:
+        """One log line of what the last packet looked like, to diagnose missed screens."""
+        picks = [c.get("select_index") for c in _choice_array(self.event or {})]
+        return (f"turn {self.chara.get('turn')} state {self.chara.get('playing_state')} -> {self.kind or 'no decision'}"
+                + (f", event {self.event.get('story_id')} choices {picks}" if self.event else "")
+                + (f", rewards {[r.get('select_index') for r in self.rewards]}" if self.rewards else ""))
+
     def _choices(self) -> list[dict[str, Any]]:
-        info = (self.event or {}).get("event_contents_info") or {}
-        choices = _items(info.get("choice_array"))
+        choices = _choice_array(self.event or {})
         return choices if len(choices) > 1 else []
 
     # -- rendering ---------------------------------------------------------
@@ -292,10 +306,14 @@ class CareerState:
 
     def _event(self) -> dict[str, Any]:
         event = self.event or {}
-        rewards = {r.get("select_index"): _items(r.get("gain_param_array")) for r in self.rewards}
+        options = self._choices()
+        # Rewards come one per option, in order. `select_index` cannot pair them: in a choice it is
+        # the outcome the server picked, so several options may share a value. When the counts
+        # differ the pairing is unknown, and no effects are better than wrong ones.
+        rewards = self.rewards if len(self.rewards) == len(options) else [{}] * len(options)
         choices = []
-        for number, choice in enumerate(self._choices(), 1):
-            effects = [self._reward(g) for g in rewards.get(choice.get("select_index"), [])]
+        for number, reward in enumerate(rewards, 1):
+            effects = [self._reward(g) for g in _items(reward.get("gain_param_array"))]
             choices.append({"option": number, **({"effects": effects} if effects else {})})
         return {"name": self.db.text(m.EVENT, event.get("story_id", 0), "Unknown event"), "choices": choices}
 

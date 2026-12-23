@@ -70,6 +70,28 @@ def test_event_choices_then_rewards(career):
     assert event["choices"][1]["effects"] == ["Speed +15", "Become Practice Poor"]
 
 
+def test_choice_queued_behind_a_story_scene_is_found(career):
+    packet = mock_turn.event_packet()
+    scene = mock_turn.event_packet(choices=1)["data"]["unchecked_event_array"]
+    packet["data"]["unchecked_event_array"] = scene + packet["data"]["unchecked_event_array"]
+    assert feed(career, "exec_command", packet) == "event"
+    assert career.snapshot()["screen"] == "event"
+
+
+def test_rewards_pair_by_position_not_outcome(career):
+    packet = mock_turn.event_packet()
+    for choice in packet["data"]["unchecked_event_array"][0]["event_contents_info"]["choice_array"]:
+        choice["select_index"] = 1  # both options rolled their first outcome
+    feed(career, "exec_command", packet)
+    feed(career, "get_choice_reward", mock_turn.reward_packet())
+    choices = career.snapshot()["event"]["choices"]
+    assert choices[0]["effects"][0] == "Energy +10" and choices[1]["effects"][0] == "Speed +15"
+    rewards = mock_turn.reward_packet()
+    rewards["data"]["choice_reward_array"].pop()
+    feed(career, "get_choice_reward", rewards)
+    assert career.snapshot()["event"]["choices"] == [{"option": 1}, {"option": 2}], "unknown pairing shows nothing"
+
+
 def test_other_screens(career):
     assert feed(career, "exec_command", mock_turn.event_packet(choices=1)) == "", "nothing to decide"
     assert feed(career, "race_entry", mock_turn.race_packet()) == "race"

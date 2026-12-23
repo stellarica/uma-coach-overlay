@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Uma Coach overlay: two independent floating windows above the game.
+"""Uma Coach overlay: three independent floating windows above the game.
 
 Uses gtk-layer-shell on Sway and other wlroots compositors, so the windows sit above a fullscreen
 game and never take keyboard focus by themselves. Elsewhere it falls back to keep-above windows.
@@ -11,6 +11,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -34,6 +35,7 @@ except (ValueError, ImportError):
 LAYOUT_FILE = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "uma-coach" / "overlay.json"
 MIN_W, MIN_H = 260, 120
 MAX_MESSAGES = 30
+EMPHASIS = re.compile(r"\*\*(.+?)\*\*|\*(\S[^*\n]*?)\*")  # **bold** or *italic*
 ON_SWAY = "SWAYSOCK" in os.environ
 CSS = b"""
 window { background: transparent; }
@@ -258,7 +260,7 @@ class Panel(Gtk.Window):
     def start(self) -> None:
         self.get_child().show_all()
         self._apply_collapsed()
-        self.set_visible(not self.geometry.get("hidden"))
+        self.show()  # always: a window hidden last time must not look like a failed start
 
     def _apply_collapsed(self) -> None:
         shown = not self.geometry.get("collapsed")
@@ -273,9 +275,22 @@ class Panel(Gtk.Window):
 
     def toggle(self, show: bool | None = None) -> None:
         show = not self.get_visible() if show is None else show
-        self.geometry["hidden"] = not show
         self.set_visible(show)
-        self._save()
+
+
+def add_emphasis_tags(buffer: Gtk.TextBuffer) -> None:
+    buffer.create_tag("bold", weight=Pango.Weight.BOLD)
+    buffer.create_tag("italic", style=Pango.Style.ITALIC)
+
+
+def insert_styled(buffer: Gtk.TextBuffer, text: str) -> None:
+    """Append text, styling Markdown **bold** and *italic*."""
+    position = 0
+    for match in EMPHASIS.finditer(text):
+        buffer.insert(buffer.get_end_iter(), text[position:match.start()])
+        buffer.insert_with_tags_by_name(buffer.get_end_iter(), match[1] or match[2], "bold" if match[1] else "italic")
+        position = match.end()
+    buffer.insert(buffer.get_end_iter(), text[position:])
 
 
 def scrolled(child: Gtk.Widget) -> Gtk.ScrolledWindow:
@@ -313,15 +328,15 @@ class Recommendations(Panel):
         body.pack_start(banner, False, False, 0)
         self._age = label("", "dim")
         self._progress = label("", "dim")
-        self._pace = label("")
+        self._confidence = label("", "dim")
         self._options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._alerts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        for widget in (self._age, self._alerts, self._options, self._progress, self._pace):
+        for widget in (self._age, self._confidence, self._alerts, self._options, self._progress):
             body.pack_start(widget, False, False, 0)
         self.content.pack_start(scrolled(body), True, True, 0)
         self._local: list[str] = []
         self._advice: dict[str, Any] | None = None
-        self._turn: int | None = None
+        self._now: tuple[int | None, str] = (None, "")
 
     def _switch_backend(self) -> None:
         self.client.post("/config", backend="claude" if self.backend == "agy" else "agy")
@@ -348,7 +363,7 @@ class Recommendations(Panel):
             row.show()
             self._presets.pack_start(row, False, False, 0)
         self._progress.set_text(data["progress"])
-        self._turn = (data["state"] or {}).get("turn")
+        self._now = (data["state"].get("turn"), data["state"].get("screen", ""))
         self._local = data["alerts"]
         self._render()
 
@@ -358,16 +373,22 @@ class Recommendations(Panel):
 
     def _render(self) -> None:
         advice = self._advice or {}
-        self._action.set_text(advice.get("action") or "Waiting for a career turn…")
-        stale = advice and self._turn is not None and advice.get("turn") != self._turn
-        self._age.set_text(f"From turn {advice['turn']}; now on turn {self._turn}" if stale else "")
-        self._age.set_visible(bool(stale))
-        self._pace.set_text(advice.get("pace", ""))
+        self._action.set_text(advice.get("primary_action") or "Waiting for a career turn…")
+        turn, screen = self._now
+        # "other" is a pause between decisions, so advice for the same turn is not outdated yet.
+        stale = bool(advice) and turn is not None and (
+            advice["turn"] != turn or screen not in (advice["screen"], "other"))
+        self._age.set_text(f"Old advice: turn {advice['turn']} ({advice['screen']}). "
+                           f"Now turn {turn} ({screen})." if stale else "")
+        self._age.set_visible(stale)
+        confidence = advice.get("confidence")
+        self._confidence.set_text(f"Confidence: {confidence}" if confidence else "")
+        self._confidence.set_visible(bool(confidence))
         clear(self._options)
-        for i, option in enumerate(advice.get("options", []), 1):
+        for i, option in enumerate(advice.get("ranked_options", []), 1):
             row = label()
-            row.set_markup(f"<b>{i}. {GLib.markup_escape_text(option['title'])}</b>  "
-                           f"{GLib.markup_escape_text(option['why'])}")
+            row.set_markup(f"<b>{i}. {GLib.markup_escape_text(option['action'])}</b>  "
+                           f"{GLib.markup_escape_text(option['reason'])}")
             self._options.pack_start(row, False, False, 0)
         clear(self._alerts)
         for text in dict.fromkeys([*self._local, *([] if stale else advice.get("alerts", []))]):
@@ -405,6 +426,7 @@ class Feed(Panel):
         self._buffer = self._view.get_buffer()
         self._buffer.create_tag("you", foreground="#8fc1ff", weight=Pango.Weight.BOLD)
         self._buffer.create_tag("system", foreground="#a5abbd", style=Pango.Style.ITALIC)
+        add_emphasis_tags(self._buffer)
         self._buffer.create_tag("head", foreground="#a5abbd", scale=0.85)
         self._scroll = scrolled(self._view)
         self.content.pack_start(self._scroll, True, True, 0)
@@ -480,6 +502,11 @@ class Feed(Panel):
         if follow:
             self._to_end()
 
+    def finish(self) -> None:
+        """Redraw once a reply is complete, so its Markdown emphasis is styled."""
+        if self._at_end():
+            self.set_messages(self.messages)
+
     def _write(self, message: dict[str, Any]) -> None:
         end = self._buffer.get_end_iter
         gap = "\n\n" if self._buffer.get_char_count() else ""
@@ -487,7 +514,7 @@ class Feed(Panel):
         if role == "coach":
             turn = f"Turn {message['turn']}" if message.get("turn") else "Coach"
             self._buffer.insert_with_tags_by_name(end(), f"{gap}{turn}\n", "head")
-            self._buffer.insert(end(), message["text"])
+            insert_styled(self._buffer, message["text"])
         else:
             prefix = "You: " if role == "you" else ""
             self._buffer.insert_with_tags_by_name(end(), f"{gap}{prefix}{message['text']}", role)
@@ -504,9 +531,39 @@ class Feed(Panel):
         GLib.idle_add(scroll, priority=GLib.PRIORITY_LOW)
 
 
+class Plan(Panel):
+    """Standing advice drawn from the goal prompt, refreshed every few turns."""
+
+    HINT = "Appears once a career is loaded and Auto is on. Press ⟳ Update to write one now."
+
+    def __init__(self, client: Client, geometry: dict[str, Any], save: Callable[[], None]) -> None:
+        super().__init__("plan", "Goal Plan", geometry, save, typing=False)
+        top = Gtk.Box(spacing=6)
+        self._note = label("", "dim", wrap=False)
+        self._note.set_ellipsize(Pango.EllipsizeMode.END)
+        top.pack_start(self._note, True, True, 0)
+        top.pack_end(button("⟳ Update", lambda: client.post("/plan"), "Rewrite the plan now"), False, False, 0)
+        self.content.pack_start(top, False, False, 0)
+        view = Gtk.TextView(editable=False, cursor_visible=False, can_focus=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self._buffer = view.get_buffer()
+        add_emphasis_tags(self._buffer)
+        self.content.pack_start(scrolled(view), True, True, 0)
+
+    def show_plan(self, plan: dict[str, Any]) -> None:
+        note = f"Written on turn {plan['turn']}" if plan["turn"] else ""
+        if plan["busy"]:
+            note = "Writing…"
+        elif plan["error"]:
+            note = f"Failed: {plan['error']}"
+        self._note.set_text(note)
+        self._buffer.set_text("")
+        insert_styled(self._buffer, plan["text"] or ("" if plan["busy"] else self.HINT))
+
+
 class Overlay:
     DEFAULTS = {"recommendations": {"x": 24, "y": 80, "w": 380, "h": 380},
-                "feed": {"x": 24, "y": 490, "w": 380, "h": 360}}
+                "feed": {"x": 24, "y": 490, "w": 380, "h": 360},
+                "plan": {"x": 420, "y": 80, "w": 340, "h": 380}}
 
     def __init__(self, port: int) -> None:
         self.layout = {name: dict(g) for name, g in self.DEFAULTS.items()}
@@ -514,14 +571,15 @@ class Overlay:
             saved = json.loads(LAYOUT_FILE.read_text())
             for name, geometry in self.layout.items():
                 for key, value in saved.get(name, {}).items():
-                    if isinstance(value, (int, bool)):
+                    if key in ("x", "y", "w", "h", "collapsed") and isinstance(value, int):
                         geometry[key] = value
         except (OSError, ValueError, AttributeError):
             pass
         client = Client(port, self.on_event)
         self.recommendations = Recommendations(client, self.layout["recommendations"], self.save)
         self.feed = Feed(client, self.layout["feed"], self.save)
-        self.panels = {"recommendations": self.recommendations, "feed": self.feed}
+        self.plan = Plan(client, self.layout["plan"], self.save)
+        self.panels = {"recommendations": self.recommendations, "feed": self.feed, "plan": self.plan}
         for panel in self.panels.values():
             panel.start()
 
@@ -535,16 +593,21 @@ class Overlay:
             self.feed.set_goal(data["goal"])
             self.recommendations.show_recommendation(data["recommendation"])
             self.feed.set_messages(data["feed"])
+            self.plan.show_plan(data["plan"])
             self.feed.set_status(data["status"])
         elif event == "state_update":
             self.recommendations.show_summary(data)
             self.feed.set_goal(data["goal"])
         elif event == "recommendation_update":
             self.recommendations.show_recommendation(data)
+        elif event == "plan_update":
+            self.plan.show_plan(data)
         elif event == "feedback_message":
             self.feed.add_message(data)
         elif event == "feedback_delta":
             self.feed.append_text(data["id"], data["delta"])
+        elif event == "feedback_done":
+            self.feed.finish()
         elif event == "status":
             self.feed.set_status(data)
         elif event == "reset":

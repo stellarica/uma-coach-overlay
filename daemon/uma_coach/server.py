@@ -78,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
         self._dispatch({
             "/notify/request": self._notify_request, "/notify/response": self._notify_response,
             "/prompt": self._prompt, "/ask": self._ask, "/config": self._config,
-            "/refresh": self._refresh, "/ui": self._ui, "/screenshot": self._screenshot,
+            "/refresh": self._refresh, "/plan": self._plan, "/ui": self._ui, "/screenshot": self._screenshot,
         })
 
     def _dispatch(self, routes: dict[str, Any]) -> None:
@@ -143,6 +143,12 @@ class Handler(BaseHTTPRequestHandler):
     def _refresh(self) -> None:
         self._body()
         if not self.server.coach.refresh():
+            raise BadRequest("no career state yet")
+        self._reply(202, {"ok": True})
+
+    def _plan(self) -> None:
+        self._body()
+        if not self.server.coach.refresh_plan():
             raise BadRequest("no career state yet")
         self._reply(202, {"ok": True})
 

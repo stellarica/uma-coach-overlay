@@ -78,8 +78,10 @@ def db(mdb: Path) -> MasterDB:
 def config(tmp_path: Path) -> Config:
     (tmp_path / "prompts").mkdir()
     (tmp_path / "prompts/a.md").write_text("Win. Target: Spd 1450, Sta 1,150")
+    (tmp_path / "prompts/_system_base.md").write_text("BASE RULES")
+    (tmp_path / "prompts/_goal_plan.md").write_text("PLAN RULES")
     (tmp_path / "prompts/b.txt").write_text("Second goal")
     path = tmp_path / "config.toml"
-    path.write_text('backend = "agy"  # note\ndebounce_ms = 30\nactive_prompt = "prompts/a.md"\n\n[triggers]\nrace = false\n')
+    path.write_text('backend = "agy"  # note\ndebounce_ms = 30\nplan_every_turns = 0\nactive_prompt = "prompts/a.md"\n\n[triggers]\nrace = false\n')
     from uma_coach import config as cfg
     return cfg.load(path)

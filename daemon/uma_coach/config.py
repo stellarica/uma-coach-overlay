@@ -30,6 +30,8 @@ class Config:
     auto_trigger: bool = True
     debounce_ms: int = 500
     turn_timeout_s: float = 90
+    recheck_s: float = 5
+    plan_every_turns: int = 6
     listen_host: str = "127.0.0.1"
     listen_port: int = 4693
     active_prompt: str = ""

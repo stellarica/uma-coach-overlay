@@ -2,10 +2,11 @@
 
 Live coaching for Umamusume careers. A Hachimi-Edge plugin forwards career packets to a local daemon,
 which turns them into a compact state, asks `agy` or `claude` what to do, and streams the answer into
-two floating windows:
+three floating windows:
 
 - **Coach Recommendations**: the action to take, the top three options, target progress and alerts.
 - **Agent Live Feed**: streamed commentary, status, and a box for follow-up questions.
+- **Goal Plan**: standing advice from your goal: focus, races, bursts, skills to buy or avoid.
 
 ```
 game + Hachimi-Edge ── uma_coach.dll ──POST /notify/*──▶ daemon (127.0.0.1:4693) ──▶ agy / claude
@@ -23,7 +24,7 @@ Hachimi-Edge, and a logged-in `agy` or `claude` CLI.
 
 ```sh
 sudo pacman -S python-msgpack python-gobject gtk3 gtk-layer-shell grim   # Arch names
-./run.sh                          # starts the daemon and both windows
+./run.sh                          # starts the daemon and all windows
 python daemon/mock_turn.py        # another terminal: posts a sample turn, no game needed
 python daemon/mock_turn.py event  # also: race, skills
 ```
@@ -46,7 +47,7 @@ point it at port 4693 and skip `uma_coach.dll`. HorseACT hooks different functio
 ## Use
 
 Drag a title bar to move a window and the corner to resize it. `▁` collapses, `✕` hides. Positions
-are remembered. Neither window takes keyboard focus unless you click the feed's text boxes.
+are remembered, and hidden windows come back the next time you start the overlay. No window takes keyboard focus unless you click the feed's text boxes.
 
 Hotkeys for `~/.config/sway/config` (adjust the path):
 
@@ -55,27 +56,46 @@ set $coach ~/Git/stellarica/uma-coach-overlay/ctl.sh
 bindsym $mod+F9  exec $coach toggle recommendations
 bindsym $mod+F10 exec $coach toggle feed
 bindsym $mod+F11 exec $coach refresh
+bindsym $mod+F8  exec $coach toggle plan
 bindsym $mod+F12 exec $coach screenshot
 ```
 
 `screenshot` captures only the game window and sends it to `claude`, for when packets are not enough.
 It refuses if the game is not visible.
 
-**Goals** are the `.md` and `.txt` files in `prompts/`. Write targets as `Spd 1450, Sta 1150` and the
-progress strip picks them up. **Edit goal** in the feed changes the goal until you pick a preset or
-restart; it does not touch the files.
+**Prompts** live in `prompts/`:
+
+- `_system_base.md` is the system prompt for every goal: the coach's role, its output format and its
+  commentary style. The daemon reads it on every turn, so an edit applies to the next one, which starts
+  a new agent session. It is required. Keep the `<RECOMMENDATION_JSON>` field names, because the
+  recommendations window reads them.
+- `_goal_plan.md` is the system prompt for the Goal Plan window. Edits apply to the next plan.
+- Every other `.md` or `.txt` file is a goal you can pick in the overlay. Files starting with `_` are
+  never listed. After editing the active goal, pick it again to reload it.
+
+The progress strip uses the goal's `stat_targets` line, e.g. `{"spd": 950, "sta": 900}`. Without one it
+looks for text such as `Spd 1450, Sta 1150`, then falls back to the agent's own `stat_targets`.
+**Edit goal** in the feed changes the goal until you pick a preset or restart; it does not touch files.
 
 **Settings** are in `config.toml`, created from `config.example.toml` on first run: backend, models,
 fallback, and which screens trigger a turn automatically.
 
+**Auto** must be on for automatic updates. Advice is then requested as soon as a decision arrives, and
+every `recheck_s` (5) seconds the daemon looks for a screen still without advice, trying it at most twice
+more. A screen that already has advice is not asked about again. The Goal Plan is rewritten for a new
+goal or career and every `plan_every_turns` (6) turns, as a separate agent call.
+
 Rough time to a full answer in testing: `claude` (sonnet) 5–9 s, `agy` (gemini-4-hydrogen-low)
 16–18 s. A newer turn always cancels the one in progress.
 
+More detail: [writing goals](docs/writing-goals.md), [configuration and commands](docs/configuration.md),
+[troubleshooting](docs/troubleshooting.md), [changelog](CHANGELOG.md).
+
 ## Limits
 
-- **Not yet tested in the running game.** The hooked classes and packet fields were checked against
-  the installed Global version's metadata, and the DLL was run under Wine against a fake host. A game
-  update can still break either. Set `record_dir` in `config.toml` to save real packets, then replay
+- **Only part of a career has been tested in the running game.** A game update can break the hooks or
+  packet fields. The daemon prints one line per career packet, showing how it read the screen. If one
+  is wrong, set `record_dir` in `config.toml` to save real packets, then replay
   them with `python daemon/mock_turn.py --replay DIR`.
 - **Opening the skill screen cannot trigger a turn**, because the game sends no request for it. The
   "skills" trigger fires after skills are bought and at the end of the career. Buyable skills and
@@ -107,7 +127,7 @@ hold login data: they are dropped unread, and only decoded career state ever rea
 | `POST /ask` | `{"question": "..."}` |
 | `POST /prompt` | `{"preset": "x.md"}` or `{"text": "..."}`, plus `"run": true` |
 | `POST /config` | `backend`, `model`, `auto_trigger`, `reset_session` |
-| `POST /refresh`, `/screenshot`, `/ui` | Re-evaluate; capture; `{"toggle": "feed"}` |
+| `POST /refresh`, `/plan`, `/screenshot`, `/ui` | Re-evaluate; rewrite the plan; capture; `{"toggle": "feed"}` |
 
 ## Develop
 
@@ -116,6 +136,7 @@ cd daemon && python -m pytest
 cd plugin && cargo test && cargo build --release --target x86_64-pc-windows-gnu   # needs mingw-w64
 ```
 
-To release, set the same version in `plugin/Cargo.toml` and `daemon/uma_coach/__init__.py`, commit,
-then push a matching tag such as `v0.1.0`. The workflow tests, builds the DLL, and publishes a GitHub
-release with checksums.
+To release, set the same version in `plugin/Cargo.toml`, `plugin/Cargo.lock` and
+`daemon/uma_coach/__init__.py`, add a `CHANGELOG.md` section for it, commit, then push a matching tag
+such as `v0.2.0`. The workflow tests, builds the DLL, and publishes a GitHub release with that section
+as its notes, plus checksums.

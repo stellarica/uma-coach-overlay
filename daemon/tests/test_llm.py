@@ -8,7 +8,8 @@ from uma_coach import llm, prompts
 from uma_coach.config import ConfigError, _replace_key
 from uma_coach.output_parser import DualChannelParser, parse_recommendation
 
-REC = '{"action": "Train Speed", "options": [{"title": "Speed", "why": "best"}], "pace": "ok", "alerts": ["x"]}'
+REC = ('{"primary_action": "Train Speed", "confidence": "high", "ranked_options": [{"action": "Speed", "reason": "best"}],'
+       ' "stat_targets": {"spd": 1100}, "alerts": ["x"]}')
 
 
 def script(code, **kw):
@@ -18,17 +19,18 @@ def script(code, **kw):
 # -- commands -----------------------------------------------------------------
 
 def test_claude_command_is_locked_down():
-    cmd = llm.build_command("claude", "/bin/claude", "sonnet", "sid")
+    cmd = llm.build_command("claude", "/bin/claude", "SYSTEM", "sonnet", "sid")
+    assert cmd[cmd.index("--system-prompt") + 1] == "SYSTEM"
     assert cmd[cmd.index("--tools") + 1] == ""
     assert cmd[cmd.index("--setting-sources") + 1] == ""
     assert {"-p", "--strict-mcp-config", "--disable-slash-commands", "--include-partial-messages"} <= set(cmd)
     assert "--bare" not in cmd, "would ignore the OAuth login"
     assert cmd[cmd.index("--resume") + 1] == "sid" and cmd[cmd.index("--model") + 1] == "sonnet"
-    assert "--resume" not in llm.build_command("claude", "c")
+    assert "--resume" not in llm.build_command("claude", "c", "s")
 
 
 def test_agy_command_is_locked_down():
-    cmd = llm.build_command("agy", "/bin/agy", "", "cid")
+    cmd = llm.build_command("agy", "/bin/agy", "SYSTEM", "", "cid")
     denied = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]
     assert denied["allow"] == [] and {"command(*)", "write_file(*)"} <= set(denied["deny"])
     assert cmd[cmd.index("--conversation") + 1] == "cid"
@@ -36,10 +38,10 @@ def test_agy_command_is_locked_down():
 
 
 def test_stdin_payloads():
-    first = json.loads(llm.build_stdin("agy", "hi", first=True))
-    assert first["event"] == "user" and first["message"]["content"].startswith("You are a live")
-    assert json.loads(llm.build_stdin("agy", "hi", first=False))["message"]["content"] == "hi"
-    blocks = json.loads(llm.build_stdin("claude", "hi", first=True, image=b"png"))["message"]["content"]
+    first = json.loads(llm.build_stdin("agy", "hi", system="SYSTEM"))
+    assert first["event"] == "user" and first["message"]["content"] == "SYSTEM\nhi"
+    assert json.loads(llm.build_stdin("agy", "hi"))["message"]["content"] == "hi"
+    blocks = json.loads(llm.build_stdin("claude", "hi", image=b"png"))["message"]["content"]
     assert [b["type"] for b in blocks] == ["image", "text"]
 
 
@@ -126,7 +128,7 @@ def test_dual_channel_split_at_any_chunk_size(size):
         found += [rec] if rec else []
     commentary += parser.finish()[0]
     assert commentary == "Go for it: 3 < 4 <REC ok."
-    assert [r["action"] for r in found] == ["Train Speed"]
+    assert [r["primary_action"] for r in found] == ["Train Speed"]
 
 
 def test_commentary_is_not_delayed_and_truncated_block_is_recovered():
@@ -134,16 +136,21 @@ def test_commentary_is_not_delayed_and_truncated_block_is_recovered():
     assert parser.feed("Rest now")[0] == "Rest now"
     parser = DualChannelParser()
     parser.feed(f"<RECOMMENDATION_JSON>{REC}")
-    assert parser.finish()[1]["action"] == "Train Speed"
+    assert parser.finish()[1]["primary_action"] == "Train Speed"
 
 
 def test_recommendation_is_normalised():
     fenced = parse_recommendation(f"```json\n{REC}\n```")
-    assert fenced["options"] == [{"title": "Speed", "why": "best"}]
-    messy = parse_recommendation('{"action":" Rest\\n now ","options":["A",{"x":1},{"title":"B"},{"title":"C"},{"title":"D"}],"alerts":"no"}')
-    assert messy["action"] == "Rest now" and messy["alerts"] == []
-    assert [o["title"] for o in messy["options"]] == ["A", "B", "C"]
-    for bad in ("", "{}", "{oops}", '{"action": 5}', "[1]"):
+    assert fenced == {"primary_action": "Train Speed", "confidence": "high", "alerts": ["x"],
+                      "ranked_options": [{"action": "Speed", "reason": "best"}], "stat_targets": {"spd": 1100}}
+    messy = parse_recommendation(json.dumps({
+        "primary_action": " Rest\n now ", "confidence": "very", "alerts": "no",
+        "stat_targets": {"spd": "fast", "sta": 900, "luck": 1},
+        "ranked_options": ["A", {"x": 1}, {"action": "B"}, {"action": "C"}, {"action": "D"}]}))
+    assert (messy["primary_action"], messy["confidence"], messy["alerts"]) == ("Rest now", "", [])
+    assert messy["stat_targets"] == {"sta": 900}
+    assert [o["action"] for o in messy["ranked_options"]] == ["A", "B", "C"]
+    for bad in ("", "{}", "{oops}", '{"primary_action": 5}', "[1]"):
         assert parse_recommendation(bad) is None
 
 
@@ -153,6 +160,8 @@ def test_recommendation_is_normalised():
     ("Spd 1450 / Sta 1150 / Pow 1100", {"spd": 1450, "sta": 1150, "pow": 1100}),
     ("Speed: 1,450+, stamina >= 1150", {"spd": 1450, "sta": 1150}),
     ("1200 wit and 900 Stamina", {"wit": 1200, "sta": 900}),
+    ('Speed 850-1000. Set `stat_targets` in JSON to: `{"spd": 950, "wit": 1300}`.', {"spd": 950, "wit": 1300}),
+    ("stat_targets {broken} Spd 1000", {"spd": 1000}),
     ("Kyoto 3200m, turn 48, no targets", {}),
 ])
 def test_parse_targets(text, expected):
@@ -161,17 +170,30 @@ def test_parse_targets(text, expected):
 
 def test_presets_cannot_escape_the_folder(config):
     assert prompts.list_presets(config.prompts_dir) == ["a.md", "b.txt"]
-    for name in ("../config.toml", "/etc/passwd", "missing.md"):
+    for name in ("_system_base.md", "../config.toml", "/etc/passwd", "missing.md"):
         with pytest.raises(FileNotFoundError):
             prompts.load_preset(config.prompts_dir, name)
 
 
-def test_shipped_presets_have_targets():
+def test_system_prompt_comes_from_the_base_file(config):
+    assert prompts.load_system(config.prompts_dir).startswith("BASE RULES\n\n### Input notes")
+    (config.prompts_dir / "_system_base.md").unlink()
+    with pytest.raises(FileNotFoundError, match="_system_base.md"):
+        prompts.load_system(config.prompts_dir)
+
+
+def test_shipped_prompts():
     from uma_coach.config import ROOT
-    names = prompts.list_presets(ROOT / "prompts")
-    assert len(names) == 4
+    folder = ROOT / "prompts"
+    names = prompts.list_presets(folder)
+    assert names
     for name in names:
-        assert len(prompts.parse_targets(prompts.load_preset(ROOT / "prompts", name))) >= 3, name
+        assert len(prompts.parse_targets(prompts.load_preset(folder, name))) == 5, name
+    # The system prompt's own example must be readable by the parser it instructs the agent to satisfy.
+    system = prompts.load_system(folder)
+    example = system[system.index("{", system.index("<RECOMMENDATION_JSON>\n")):system.rindex("</RECOMMENDATION_JSON>\n")]
+    parsed = parse_recommendation(example)
+    assert parsed["primary_action"] and len(parsed["ranked_options"]) == 3 and len(parsed["stat_targets"]) == 5
 
 
 def test_config_update_keeps_file_readable(config):

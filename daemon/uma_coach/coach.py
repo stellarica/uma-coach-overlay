@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,8 @@ from .output_parser import DualChannelParser
 
 FEED_MESSAGES = 30  # about 15 exchanges
 UI_ACTIONS = ("toggle", "show", "hide")
-UI_WINDOWS = ("recommendations", "feed", "all")
+UI_WINDOWS = ("recommendations", "feed", "plan", "all")
+MAX_RECHECKS = 2  # per screen, so a failing CLI is not called forever
 
 
 def log(message: str) -> None:
@@ -85,10 +87,17 @@ class Coach:
         self._status = {"state": "idle", "latency_ms": None, "backend": config.backend, "session_id": None, "error": ""}
         self._sessions: dict[str, str] = {}
         self._goal_sent: dict[str, str] = {}
+        self._system_used: dict[str, str] = {}
         self._pending: Job | None = None
         self._current: Job | None = None
         self._run: llm.Run | None = None
         self._closed = False
+        self._answered = ""  # fingerprint of the last screen that got a recommendation
+        self._rechecks = ("", 0)
+        self._plan: dict[str, Any] = {"text": "", "turn": None, "busy": False, "error": ""}
+        self._plan_for: tuple[Any, ...] | None = None  # goal, career and turn of the last attempt
+        self._plan_run: llm.Run | None = None
+        self._plan_token = 0
         self._goal, self._goal_name = self._load_goal()
         self._worker = threading.Thread(target=self._loop, name="coach", daemon=True)
         self._worker.start()
@@ -105,10 +114,13 @@ class Coach:
             kind = self._career.ingest(url, packet)
             if before and self._career.career_key != before:
                 self._reset_locked("New career detected, session reset.")
+            if "chara_info" in (packet.get("data") or {}) or kind:
+                log(f"{url.split('?')[0].rsplit('/', 1)[-1]}: {self._career.describe()}")
             snapshot = self._career.snapshot()
             if snapshot and snapshot != self._snapshot:
                 self._snapshot = snapshot
                 self._emit_state()
+            self._auto_plan()
             if not kind or not self.config.auto_trigger or not self.config.triggers.get(kind, False):
                 return kind
             digest = se.fingerprint(snapshot)
@@ -145,6 +157,8 @@ class Coach:
             self._emit_state()
             if run:
                 self.refresh()
+                if self.config.plan_every_turns:
+                    self.refresh_plan()
 
     def configure(self, changes: dict[str, Any]) -> None:
         with self._lock:
@@ -161,6 +175,9 @@ class Coach:
             if reset:
                 self._reset_locked("Session reset.")
             self._emit_state()
+            if changes.get("auto_trigger"):
+                self._recheck()  # do not wait for the next packet
+                self._auto_plan()
 
     def ui(self, action: str, window: str) -> None:
         if action not in UI_ACTIONS or window not in UI_WINDOWS:
@@ -170,8 +187,9 @@ class Coach:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            if self._run:
-                self._run.cancel()
+            for run in (self._run, self._plan_run):
+                if run:
+                    run.cancel()
             self._wake.notify_all()
         self._worker.join(5)
 
@@ -183,11 +201,16 @@ class Coach:
                 **self._summary(),
                 "recommendation": self._recommendation,
                 "feed": [dict(m) for m in self._feed],
+                "plan": dict(self._plan),
                 "status": dict(self._status),
             }
 
+    def _targets(self) -> dict[str, int]:
+        """The goal's own targets, or the agent's when the goal does not state any."""
+        return prompts.parse_targets(self._goal) or (self._recommendation or {}).get("stat_targets", {})
+
     def _summary(self) -> dict[str, Any]:
-        targets = prompts.parse_targets(self._goal)
+        targets = self._targets()
         return {
             "state": self._snapshot,
             "progress": prompts.progress(self._snapshot, targets),
@@ -207,6 +230,10 @@ class Coach:
 
     def _load_goal(self) -> tuple[str, str]:
         name = Path(self.config.active_prompt).name
+        presets = prompts.list_presets(self.config.prompts_dir)
+        if name not in presets and presets:
+            log(f"active_prompt {name!r} does not exist; using {presets[0]}")
+            name = presets[0]
         try:
             return prompts.load_preset(self.config.prompts_dir, name), name
         except OSError as exc:
@@ -242,7 +269,12 @@ class Coach:
             self._run.cancel()
         self._feed.clear()
         self._recommendation = None
-        self._last_fingerprint = ""
+        self._last_fingerprint = self._answered = ""
+        self._plan_token += 1  # an unfinished plan belongs to the old career
+        self._plan_for = None
+        if self._plan_run:
+            self._plan_run.cancel()
+        self._set_plan(text="", turn=None, busy=False, error="")
         self.hub.emit("reset", {})
         self._add_message("system", reason)
         self._set_status(state="idle", session_id=None, latency_ms=None, error="")
@@ -262,7 +294,8 @@ class Coach:
         while True:
             with self._lock:
                 while not self._pending and not self._closed:
-                    self._wake.wait()
+                    if not self._wake.wait(self.config.recheck_s or None):
+                        self._recheck()
                 if self._closed:
                     return
                 job = self._pending
@@ -287,8 +320,88 @@ class Coach:
                     if self._current is job:
                         self._current = None
 
-    def _backends(self, job: Job) -> list[str]:
-        if job.image:
+    def _recheck(self) -> None:
+        """Ask again when the current decision screen still has no recommendation.
+
+        Packets normally trigger this at once. This catches turns that failed, were interrupted, or
+        arrived while auto mode was off. An answered screen costs nothing.
+        """
+        kind = self._career.kind
+        if not (self.config.auto_trigger and self._snapshot and self.config.triggers.get(kind, False)):
+            return
+        digest = se.fingerprint(self._snapshot)
+        if digest == self._answered or self._pending or self._current:
+            return
+        tries = self._rechecks[1] if self._rechecks[0] == digest else 0
+        if tries < MAX_RECHECKS:
+            self._rechecks = (digest, tries + 1)
+            self._last_fingerprint = digest
+            self._submit(Job(recommend=True))
+
+    # -- goal plan ---------------------------------------------------------
+
+    def refresh_plan(self) -> bool:
+        """Write a new standing plan. Runs beside turn advice and outside its session."""
+        with self._lock:
+            if not self._snapshot or self._closed:
+                return False
+            self._plan_token += 1
+            if self._plan_run:
+                self._plan_run.cancel()
+                self._plan_run = None
+            self._plan_for = (self._goal, self._career.career_key, self._snapshot["turn"])
+            self._set_plan(busy=True, error="")
+            threading.Thread(target=self._write_plan, args=(self._plan_token, self._goal, self._snapshot),
+                             name="plan", daemon=True).start()
+            return True
+
+    def _auto_plan(self) -> None:
+        every = self.config.plan_every_turns
+        if not (every and self.config.auto_trigger and self._snapshot):
+            return
+        if self._plan_for:
+            goal, career, turn = self._plan_for
+            if (goal, career) == (self._goal, self._career.career_key) and self._snapshot["turn"] < turn + every:
+                return
+        self.refresh_plan()
+
+    def _set_plan(self, **changes: Any) -> None:
+        self._plan.update(changes)
+        self.hub.emit("plan_update", dict(self._plan))
+
+    def _write_plan(self, token: int, goal: str, snapshot: dict[str, Any]) -> None:
+        def attempt(backend: str) -> str:
+            system = prompts.load_system(self.config.prompts_dir, prompts.PLAN_BASE)
+            with self._lock:
+                if token != self._plan_token or self._closed:
+                    raise llm.Cancelled
+                run = self._plan_run = self._run_factory(
+                    backend,
+                    llm.build_command(backend, llm.find_binary(backend), system, self.config.model_for(backend)),
+                    llm.build_stdin(backend, prompts.build_plan_message(snapshot, goal), system=system),
+                    self.config.turn_timeout_s,
+                )
+            text = "".join(text for kind, text in run if kind == "delta").strip()
+            if not text:
+                raise llm.LLMError(f"{backend}: empty plan")
+            return text
+
+        try:
+            result = {"text": self._with_fallback(self._backends(), attempt), "turn": snapshot["turn"]}
+        except llm.Cancelled:
+            return
+        except Exception as exc:
+            log(f"goal plan failed: {exc}")
+            result = {"error": str(exc)}
+        with self._lock:
+            if token == self._plan_token:
+                self._plan_run = None
+                self._set_plan(busy=False, **result)
+
+    # -- running a CLI -----------------------------------------------------
+
+    def _backends(self, job: Job | None = None) -> list[str]:
+        if job and job.image:
             return ["claude"]  # agy's stream input has no verified image format
         chosen = self.config.backend
         other = "claude" if chosen == "agy" else "agy"
@@ -297,10 +410,12 @@ class Coach:
         return [other, chosen] if self.cooldown.active(chosen) else [chosen, other]
 
     def _execute(self, job: Job) -> None:
-        backends = self._backends(job)
+        self._with_fallback(self._backends(job), lambda backend: self._attempt(job, backend))
+
+    def _with_fallback(self, backends: list[str], attempt: Callable[[str], Any]) -> Any:
         for i, backend in enumerate(backends):
             try:
-                return self._attempt(job, backend)
+                return attempt(backend)
             except llm.LLMError as exc:
                 if exc.is_quota:
                     self.cooldown.start(backend)
@@ -328,19 +443,24 @@ class Coach:
         with self._lock:
             if self._current is not job:
                 raise llm.Cancelled
-            goal, turn = self._goal, self._snapshot.get("turn")
+            goal, turn, screen = self._goal, self._snapshot.get("turn"), self._snapshot.get("screen")
+            digest = se.fingerprint(self._snapshot)
+            system = prompts.load_system(self.config.prompts_dir)  # read every turn, so edits apply live
+            if session and self._system_used.get(backend) != system:
+                session = None  # an old conversation would keep following the old instructions
+            self._system_used[backend] = system
             message = prompts.build_message(
                 self._snapshot,
                 goal=goal if not session or self._goal_sent.get(backend) != goal else None,
                 recommend=job.recommend,
                 question=job.question,
-                progress_line=prompts.progress(self._snapshot, prompts.parse_targets(goal)),
+                progress_line=prompts.progress(self._snapshot, self._targets()),
                 has_image=job.image is not None,
             )
             run = self._run = self._run_factory(
                 backend,
-                llm.build_command(backend, llm.find_binary(backend), self.config.model_for(backend), session),
-                llm.build_stdin(backend, message, first=session is None, image=job.image),
+                llm.build_command(backend, llm.find_binary(backend), system, self.config.model_for(backend), session),
+                llm.build_stdin(backend, message, system=None if session else system, image=job.image),
                 self.config.turn_timeout_s,
             )
             self._set_status(state="thinking", backend=backend, session_id=session, latency_ms=None, error="")
@@ -352,9 +472,11 @@ class Coach:
         def publish(commentary: str, recommendation: dict[str, Any] | None) -> None:
             nonlocal entry
             if recommendation:
-                self._recommendation = {**recommendation, "turn": turn, "backend": backend}
+                self._recommendation = {**recommendation, "turn": turn, "screen": screen, "backend": backend}
+                self._answered = digest
                 job.recommend = False  # delivered: an interruption no longer owes it
                 self.hub.emit("recommendation_update", self._recommendation)
+                self._emit_state()  # the agent may have supplied the targets
             if commentary:
                 if entry is None:
                     entry = self._add_message("coach")

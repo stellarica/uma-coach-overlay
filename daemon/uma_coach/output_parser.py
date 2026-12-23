@@ -6,6 +6,8 @@ import json
 import re
 from typing import Any
 
+from .prompts import clean_targets
+
 OPEN, CLOSE = "<RECOMMENDATION_JSON>", "</RECOMMENDATION_JSON>"
 
 
@@ -63,21 +65,23 @@ def parse_recommendation(text: str) -> dict[str, Any] | None:
         data = json.loads(match.group(0))
     except json.JSONDecodeError:
         return None
-    action = _line(data.get("action"))
+    action = _line(data.get("primary_action"))
     if not action:
         return None
-    raw = data.get("options")
+    raw = data.get("ranked_options")
     options = []
     for option in raw if isinstance(raw, list) else []:
         if isinstance(option, str):
-            option = {"title": option}
-        if isinstance(option, dict) and _line(option.get("title")):
-            options.append({"title": _line(option["title"]), "why": _line(option.get("why"))})
+            option = {"action": option}
+        if isinstance(option, dict) and _line(option.get("action")):
+            options.append({"action": _line(option["action"]), "reason": _line(option.get("reason"))})
+    confidence = _line(data.get("confidence")).lower()
     alerts = data.get("alerts")
     return {
-        "action": action,
-        "options": options[:3],
-        "pace": _line(data.get("pace")),
+        "primary_action": action,
+        "confidence": confidence if confidence in ("high", "medium", "low") else "",
+        "ranked_options": options[:3],
+        "stat_targets": clean_targets(data.get("stat_targets")),
         "alerts": [_line(a) for a in alerts if _line(a)][:5] if isinstance(alerts, list) else [],
     }
 

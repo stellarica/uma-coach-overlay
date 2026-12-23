@@ -11,7 +11,7 @@ from uma_coach.coach import Coach
 from uma_coach.server import Server
 
 URL = "https://h/single_mode_venus/exec_command"
-REPLY = ['<RECOMMENDATION_JSON>{"action": "Train Speed"}</RECOMMENDATION_JSON>', "Because ", "rainbow."]
+REPLY = ['<RECOMMENDATION_JSON>{"primary_action": "Train Speed", "stat_targets": {"gut": 600}}</RECOMMENDATION_JSON>', "Because ", "rainbow."]
 
 
 class FakeCLI:
@@ -82,7 +82,7 @@ def test_turn_fills_both_channels(coach, cli):
     send(coach, mock_turn.training_packet())
     wait(idle(coach))
     state = coach.state()
-    assert state["recommendation"]["action"] == "Train Speed" and state["recommendation"]["turn"] == 48
+    assert state["recommendation"]["primary_action"] == "Train Speed" and state["recommendation"]["turn"] == 48
     assert state["feed"][-1]["text"] == "Because rainbow."
     assert state["progress"].startswith("Spd 820/1450 | Sta 610/1150 | Pow 640 |")
     assert state["progress"].endswith("Turn 48/78")
@@ -90,7 +90,7 @@ def test_turn_fills_both_channels(coach, cli):
     while not q.empty():
         names.append(q.get()[0])
     assert names.index("recommendation_update") < names.index("feedback_delta") < names.index("feedback_done")
-    assert "=== GOAL" in cli.calls[0][2]
+    assert "=== ACTIVE BUILD GOAL" in cli.calls[0][2]
 
 
 def test_duplicates_are_ignored_and_bursts_debounced(coach, cli):
@@ -134,11 +134,88 @@ def test_session_resumes_and_goal_is_resent_only_when_changed(coach, cli):
     send(coach, mock_turn.training_packet(49))
     wait(lambda: len(cli.calls) == 2)
     wait(idle(coach))
-    assert "agy-session" in cli.calls[1][1] and "=== GOAL" not in cli.calls[1][2]
+    assert "agy-session" in cli.calls[1][1] and "=== ACTIVE BUILD GOAL" not in cli.calls[1][2]
     coach.set_prompt(preset="b.txt", run=True)
     wait(lambda: len(cli.calls) == 3)
     assert "Second goal" in cli.calls[2][2]
     assert "prompts/b.txt" in coach.config.path.read_text()
+
+
+def test_editing_the_system_prompt_starts_a_new_session(coach, cli):
+    send(coach, mock_turn.training_packet(48))
+    wait(idle(coach))
+    assert "BASE RULES" in cli.calls[0][2]
+    (coach.config.prompts_dir / "_system_base.md").write_text("NEW RULES")
+    send(coach, mock_turn.training_packet(49))
+    wait(lambda: len(cli.calls) == 2)
+    wait(idle(coach))
+    assert "--conversation" not in cli.calls[1][1]
+    assert "NEW RULES" in cli.calls[1][2] and "=== ACTIVE BUILD GOAL" in cli.calls[1][2]
+
+
+def test_missing_system_prompt_is_shown(coach, cli):
+    (coach.config.prompts_dir / "_system_base.md").unlink()
+    send(coach, mock_turn.training_packet())
+    wait(lambda: coach.state()["status"]["state"] == "error")
+    assert "_system_base.md" in coach.state()["feed"][-1]["text"] and cli.calls == []
+
+
+def test_agent_targets_fill_in_for_goals_without_any(coach, cli):
+    coach.set_prompt(text="Just win")
+    send(coach, mock_turn.training_packet())
+    wait(idle(coach))
+    assert coach.state()["targets"] == {"gut": 600}
+
+
+def test_deleted_active_goal_falls_back_to_an_existing_one(config, db, cli):
+    config.active_prompt = "prompts/gone.md"
+    coach = Coach(config, db, cli)
+    assert coach.state()["config"]["active_prompt"] == "a.md"
+    assert coach.state()["config"]["presets"] == ["a.md", "b.txt"]
+    coach.close()
+
+
+def test_recheck_retries_a_failed_turn_then_stops(coach, cli):
+    coach.config.recheck_s = 0.05
+    cli.plan = {"agy": llm.LLMError("agy: down"), "claude": llm.LLMError("claude: down")}
+    send(coach, mock_turn.training_packet())
+    wait(lambda: len(cli.calls) == 10)  # one try, then two rechecks that also retry without the session
+    time.sleep(0.3)
+    assert len(cli.calls) == 10
+    cli.plan = {}
+    send(coach, mock_turn.training_packet(49))
+    wait(lambda: (coach.state()["recommendation"] or {}).get("turn") == 49)
+    time.sleep(0.3)
+    assert len(cli.calls) in (11, 12), "an answered screen is not asked about again"
+
+
+def test_turning_auto_on_answers_the_current_screen(coach, cli):
+    coach.configure({"auto_trigger": False})
+    send(coach, mock_turn.event_packet())
+    time.sleep(0.1)
+    assert cli.calls == []
+    coach.configure({"auto_trigger": True})
+    wait(lambda: coach.state()["recommendation"])
+    assert coach.state()["recommendation"]["screen"] == "event"
+
+
+def test_goal_plan_is_written_per_goal_and_every_few_turns(coach, cli):
+    coach.config.plan_every_turns = 6
+    cli.plan["agy"] = ["**Focus now**\n", "- Bonds"]
+
+    def plans():
+        return [c for c in cli.calls if "PLAN RULES" in c[2]]
+
+    for turn, expected in ((10, 1), (15, 1), (16, 2)):
+        send(coach, mock_turn.training_packet(turn))
+        wait(lambda: len(plans()) == expected and not coach.state()["plan"]["busy"])
+        time.sleep(0.05)
+        assert len(plans()) == expected
+    assert coach.state()["plan"] == {"text": "**Focus now**\n- Bonds", "turn": 16, "busy": False, "error": ""}
+    assert "Win. Target" in plans()[0][2] and "trainings" not in plans()[0][2]
+    assert "--conversation" not in plans()[1][1], "plans stay out of the coaching session"
+    coach.set_prompt(preset="b.txt", run=True)
+    wait(lambda: len(plans()) == 3)
 
 
 def test_new_career_resets_the_session(coach, cli):
@@ -213,7 +290,7 @@ def test_api(server, coach, cli):
     body = msgpack.packb(mock_turn.training_packet())
     assert call(server, "POST", "/notify/response", body, X_Hachimi_Game_Url=URL)[1]["decision"] == "training"
     wait(idle(coach))
-    assert call(server, "GET", "/state")[1]["recommendation"]["action"] == "Train Speed"
+    assert call(server, "GET", "/state")[1]["recommendation"]["primary_action"] == "Train Speed"
     assert call(server, "POST", "/ask", {"question": "why?"})[0] == 202
     assert call(server, "POST", "/ask", {"question": " "})[0] == 400
     assert call(server, "POST", "/prompt", {"preset": "../config.toml"})[0] == 400
@@ -222,7 +299,8 @@ def test_api(server, coach, cli):
     assert call(server, "POST", "/config", {"backend": "claude", "model": "opus"})[0] == 200
     assert coach.state()["config"]["model"] == "opus"
     assert call(server, "POST", "/config", {"listen_host": "0.0.0.0"})[0] == 400
-    assert call(server, "POST", "/ui", {"toggle": "feed"})[0] == 200
+    assert call(server, "POST", "/plan")[0] == 202
+    assert call(server, "POST", "/ui", {"toggle": "plan"})[0] == 200
     assert call(server, "POST", "/ui", {"explode": "feed"})[0] == 400
     assert call(server, "GET", "/nope")[0] == 404
 

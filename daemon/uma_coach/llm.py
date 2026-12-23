@@ -20,8 +20,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from .prompts import CONTRACT
-
 WORK_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uma-coach" / "cwd"
 QUOTA_COOLDOWN_S = 900.0
 _QUOTA = re.compile(r"RESOURCE_EXHAUSTED|quota|rate.?limit|usage limit|\b429\b|overloaded", re.IGNORECASE)
@@ -59,14 +57,16 @@ def find_binary(backend: str) -> str:
     return path
 
 
-def build_command(backend: str, binary: str, model: str = "", session_id: str | None = None) -> list[str]:
+def build_command(
+    backend: str, binary: str, system: str, model: str = "", session_id: str | None = None
+) -> list[str]:
     if backend == "claude":
         # Not --bare: that mode never reads the OAuth login, so it only works with an API key.
         # These flags give the same isolation: no tools, MCP, skills, settings, hooks or CLAUDE.md.
         cmd = [
             binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
-            "--setting-sources", "", "--effort", "low", "--system-prompt", CONTRACT,
+            "--setting-sources", "", "--effort", "low", "--system-prompt", system,
         ]
         if session_id:
             cmd += ["--resume", session_id]
@@ -84,10 +84,14 @@ def build_command(backend: str, binary: str, model: str = "", session_id: str | 
     return cmd + (["--model", model] if model else [])
 
 
-def build_stdin(backend: str, message: str, *, first: bool, image: bytes | None = None) -> str:
-    """One NDJSON user message. agy has no system prompt flag, so its session opens with the contract."""
+def build_stdin(backend: str, message: str, *, system: str | None = None, image: bytes | None = None) -> str:
+    """One NDJSON user message.
+
+    agy has no system prompt flag, so pass `system` when opening a session and it leads the first
+    message. claude gets it from `build_command` instead.
+    """
     if backend == "agy":
-        content = f"{CONTRACT}\n{message}" if first else message
+        content = f"{system}\n{message}" if system else message
         return json.dumps({"event": "user", "message": {"role": "user", "content": content}}) + "\n"
     blocks: list[dict[str, Any]] = [{"type": "text", "text": message}]
     if image:
@@ -115,7 +119,8 @@ def parse_line(backend: str, line: str) -> Iterator[Event]:
         elif kind == "result":
             result = data.get("result") or {}
             if result.get("status") != "SUCCESS":
-                raise LLMError(f"agy: {result.get('error') or result.get('status') or 'failed'}")
+                reason = str(result.get("error") or result.get("status") or "failed")
+                raise LLMError(f"agy: {reason.splitlines()[0]}")  # the rest can be a long model list
             yield "done", result.get("response") or ""
         return
     kind = data.get("type")

@@ -7,25 +7,18 @@ import re
 from pathlib import Path
 from typing import Any
 
-CONTRACT = """\
-You are a live Umamusume: Pretty Derby training coach shown in a small overlay during play.
-Each message gives the current career state as JSON, read directly from the game, so trust it.
-Judge every decision against the player's GOAL. Numbers in "gains" already include scenario bonuses.
-"fragment" is the Grand Masters goddess fragment (players also say "shard") that action grants;
-eight fragments complete a goddess Wisdom ("burst").
-You have no tools. Never try to use any, and never invent state that is not in the JSON.
+SYSTEM_BASE = "_system_base.md"  # turn-by-turn advice
+PLAN_BASE = "_goal_plan.md"  # the Goal Plan window
 
-When asked for a recommendation, output this block FIRST, as strict JSON with nothing before it:
-<RECOMMENDATION_JSON>
-{"action": "short imperative, e.g. Train Speed (2x rainbow + blue fragment)",
- "options": [{"title": "Train Speed", "why": "one line: gains, fail %, energy/mood, scenario effect"}],
- "pace": "one line: on pace / behind on Stamina by ~90",
- "alerts": ["only real risks right now"]}
-</RECOMMENDATION_JSON>
-Give up to 3 options, best first. Then write 2-5 short sentences of commentary in plain text:
-why the top option wins and what to set up next. No headings, no tables, no repeated JSON.
-
-When only answering a question, skip the block and answer in at most 6 short sentences.
+# Facts about this program's own data that the user's system prompt cannot be expected to cover.
+INPUT_NOTES = """\
+### Input notes
+- The JSON is read directly from the game. Never invent state that is not in it. You have no tools.
+- "gains" already include scenario bonuses. "rainbows" counts rainbow supports; "!" after a partner is a hint.
+- "fragment" is the shard an action grants, and "fragments" lists the held shards in slot order. Eight shards
+  complete a goddess Wisdom (burst). blue = Godolphin Barb, red = Darley Arabian, yellow = Byerley Turk.
+- Event options are numbered from top to bottom. "skills_buyable" costs already include discounts.
+- The build goal is sent once and stays active until another one replaces it.
 """
 
 _STAT = {
@@ -34,8 +27,25 @@ _STAT = {
 }
 
 
+def clean_targets(data: Any) -> dict[str, int]:
+    """Keep only known stats with sensible whole numbers."""
+    if not isinstance(data, dict):
+        return {}
+    return {k: data[k] for k in _STAT if type(data.get(k)) is int and 0 < data[k] <= 9999}
+
+
 def parse_targets(text: str) -> dict[str, int]:
-    """Read a target statline from free text: 'Spd 1450', 'Stamina: 1,150+' or '1100 power'."""
+    """Read a goal's target statline.
+
+    An explicit `stat_targets` JSON object wins. Otherwise look through the text for 'Spd 1450',
+    'Stamina: 1,150+' or '1100 power'.
+    """
+    if match := re.search(r"stat_targets\b[^{}\n]*(\{[^{}]*\})", text):
+        try:
+            if targets := clean_targets(json.loads(match.group(1))):
+                return targets
+        except json.JSONDecodeError:
+            pass
     text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
     out = {}
     for key, name in _STAT.items():
@@ -54,8 +64,21 @@ def progress(snapshot: dict[str, Any], targets: dict[str, int]) -> str:
     return " | ".join([*parts, f"Turn {snapshot['turn']}/{snapshot['max_turn']}"])
 
 
+def load_system(folder: Path, name: str = SYSTEM_BASE) -> str:
+    """A system prompt for either CLI: the user's file plus the input notes."""
+    try:
+        base = (folder / name).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        base = ""
+    if not base:
+        raise FileNotFoundError(f"{folder / name} is missing or empty; it holds a system prompt the coach needs")
+    return f"{base}\n\n{INPUT_NOTES}"
+
+
 def list_presets(folder: Path) -> list[str]:
-    return sorted(p.name for p in folder.glob("*") if p.suffix in (".md", ".txt") and p.is_file())
+    """Selectable goals. A leading underscore marks files that are not goals."""
+    return sorted(p.name for p in folder.glob("*")
+                  if p.suffix in (".md", ".txt") and not p.name.startswith("_") and p.is_file())
 
 
 def load_preset(folder: Path, name: str) -> str:
@@ -64,6 +87,13 @@ def load_preset(folder: Path, name: str) -> str:
     if name not in list_presets(folder):
         raise FileNotFoundError(f"no such preset: {name}")
     return (folder / name).read_text(encoding="utf-8").strip()
+
+
+def build_plan_message(snapshot: dict[str, Any], goal: str) -> str:
+    # The options of the current screen would only pull the plan towards this one turn.
+    state = {k: v for k, v in snapshot.items() if k not in ("trainings", "event", "race", "screen")}
+    return (f"=== ACTIVE BUILD GOAL ===\n{goal}\n=== END GOAL ===\n\n=== CAREER STATE ===\n"
+            f"{json.dumps(state, ensure_ascii=False, separators=(',', ':'))}\n\nWrite the game plan now.")
 
 
 def build_message(
@@ -77,7 +107,7 @@ def build_message(
 ) -> str:
     parts = []
     if goal is not None:
-        parts.append(f"=== GOAL (replaces any earlier goal) ===\n{goal}\n=== END GOAL ===")
+        parts.append(f"=== ACTIVE BUILD GOAL (replaces any earlier goal) ===\n{goal}\n=== END GOAL ===")
     if snapshot:
         parts.append(f"=== CAREER STATE ===\n{json.dumps(snapshot, ensure_ascii=False, separators=(',', ':'))}")
     if progress_line:
@@ -89,4 +119,6 @@ def build_message(
     if recommend:
         parts.append("Give your recommendation for this decision now, block first."
                      + (" Answer the player's question in the commentary." if question else ""))
+    else:
+        parts.append("Only answer the question: no <RECOMMENDATION_JSON> block this time, at most 6 short sentences.")
     return "\n\n".join(parts)

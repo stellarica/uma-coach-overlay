@@ -8,11 +8,13 @@ fallback = true          # if the chosen backend fails before answering, try the
 auto_trigger = true      # ask the agent on every decision screen
 debounce_ms = 500        # wait this long for follow-up packets before asking
 turn_timeout_s = 90
+recheck_s = 5            # with auto_trigger on, look this often for a screen without advice; 0 = off
+plan_every_turns = 6     # refresh the Goal Plan window this often; 0 = only when you ask
 
 listen_host = "127.0.0.1"
 listen_port = 4693       # packets, API and SSE all share this port
 
-active_prompt = "prompts/cm24_mr_cb_end.md"
+active_prompt = "prompts/cm24_nice_nature_debuff.md"
 master_mdb = ""          # auto-detected when blank
 record_dir = ""          # set to a folder to save raw career packets for replay/debugging
 
