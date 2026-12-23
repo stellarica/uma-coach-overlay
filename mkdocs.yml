@@ -1,0 +1,38 @@
+# Website: python packaging/build_site.py && mkdocs serve
+site_name: Uma Coach Overlay
+site_description: Live coaching overlay for Umamusume careers
+site_url: https://stellarica.github.io/uma-coach-overlay/
+repo_url: https://github.com/stellarica/uma-coach-overlay
+docs_dir: build/site-src
+site_dir: build/site
+validation:
+  links:
+    anchors: warn
+theme:
+  name: material
+  font: false
+  features: [navigation.sections, navigation.top, navigation.footer, content.code.copy, search.highlight]
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: green
+      accent: green
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: green
+      accent: green
+      toggle: {icon: material/weather-sunny, name: Light mode}
+markdown_extensions: [attr_list, tables, pymdownx.superfences, pymdownx.highlight, pymdownx.magiclink, {toc: {permalink: true}}]
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Use: use.md
+  - Guides:
+      - Writing goals: writing-goals.md
+      - Configuration and commands: configuration.md
+      - Troubleshooting: troubleshooting.md
+  - About:
+      - Limits and design: how-it-works.md
+      - Develop: develop.md
+      - Changelog: changelog.md

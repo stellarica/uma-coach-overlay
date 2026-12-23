@@ -17,6 +17,8 @@ game + Hachimi-Edge ── uma_coach.dll ──POST /notify/*──▶ daemon (1
 It only reads. It never sends anything to the game or its servers. Third-party plugins may still be
 against the game's terms of service, so use it at your own risk.
 
+**Website:** <https://stellarica.github.io/uma-coach-overlay/>
+
 ## Install
 
 ### Windows
@@ -106,6 +108,8 @@ compares your own legacies and supports with
 [uma-legacy-optimizer](https://github.com/stellarica/uma-legacy-optimizer), then writes a goal and selects it.
 The feed shows which legacies and cards to pick. It takes about a minute.
 
+![The New goal form](docs/images/new-goal.png)
+
 - **Your roster** is read when you log in to the game while Uma Coach is running. There is nothing to export.
 - **The optimizer** is downloaded on first use, checked against its checksum, and refreshed daily.
 - **Borrowed legacies** are optional and need a free uma.moe API key:
@@ -192,6 +196,7 @@ cd plugin && cargo test && cargo build --release --target x86_64-pc-windows-gnu 
 
 Install [MSYS2](https://www.msys2.org) in its default folder, open **MSYS2 UCRT64** and run
 `pacman -S mingw-w64-ucrt-x86_64-{python-msgpack,python-requests,python-gobject,gtk3}`. Then use `run.cmd` and `ctl.cmd`.
+`packaging/build_site.py` and `mkdocs.yml` make the website from this file and `docs/`.
 CI builds the installer from `packaging/`; every run keeps it as an artifact.
 
 To release, set the same version in `plugin/Cargo.toml`, `plugin/Cargo.lock` and
